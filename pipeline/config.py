@@ -218,7 +218,10 @@ PAISES_PRADO: frozenset = frozenset({
 
 # ─── CONSULTA EDISONTD (Polícia Nacional Holandesa) ──────────────────────────
 # Sistema de referência de documentos de viagem para países não cobertos pelo PRADO.
-# Requer credenciais de acesso: https://www.edisontd.nl
+# https://www.edisontd.nl — não exige login de verdade pro fluxo normal, só um
+# disclaimer/termo de uso com botão de confirmação (ver _aceitar_disclaimer em
+# consulta_edisontd.py). EDISON_USER/PASS são OPCIONAIS, usadas só no fallback
+# raro de a página realmente pedir usuário/senha.
 EDISON_USER: str = os.environ.get("AKP_EDISON_USER", "")
 EDISON_PASS: str = os.environ.get("AKP_EDISON_PASS", "")
 PATH_EDISON_CACHE = Path(os.environ.get("AKP_EDISON_CACHE", PROJECT_DIR / "edison_cache.json"))

@@ -27,10 +27,13 @@ no PRADO — se o BRA parar de aparecer lá, é sinal forte de quebra real, não
 coincidência de um país obscuro sem dados. Para o EdisonTD (fonte
 secundária, focada em países fora do PRADO) não assumimos que o BRA tenha
 documentos lá — só que o scraper consegue navegar e responder algo.
+
+Nem PRADO nem EdisonTD exigem login de verdade pra esse fluxo — o EdisonTD
+só tem um disclaimer/termo de uso com botão de confirmação (dispensado
+automaticamente por `_aceitar_disclaimer`), sem usuário/senha. Por isso os
+testes abaixo não dependem de nenhuma credencial configurada.
 """
 from __future__ import annotations
-
-import os
 
 import pytest
 
@@ -45,10 +48,6 @@ from pipeline.tasks.consulta_edisontd import EDISON_COUNTRY_URL, _scrape_edison
 pytestmark = pytest.mark.external
 
 CANARIO = "BRA"
-
-_EDISON_CREDS_OK = bool(os.environ.get("AKP_EDISON_USER")) and bool(
-    os.environ.get("AKP_EDISON_PASS")
-)
 
 
 # ─── PRADO ────────────────────────────────────────────────────────────────────
@@ -110,17 +109,13 @@ def test_edisontd_country_browser_acessivel():
             browser.close()
 
 
-@pytest.mark.skipif(
-    not _EDISON_CREDS_OK,
-    reason="AKP_EDISON_USER/AKP_EDISON_PASS não configurados — teste de login pulado.",
-)
 def test_edisontd_scraper_navega_e_responde():
     """
-    Exercita o scraper real (_scrape_edison), incluindo login. Só roda se
-    as credenciais estiverem no ambiente. Não afirma que o BRA tem
-    documentos ali (EdisonTD é fonte secundária, focada em países fora do
-    PRADO) — só que o fluxo de login + navegação + extração roda sem
-    quebrar e devolve uma lista (mesmo que vazia), nunca None.
+    Exercita o scraper real (_scrape_edison): dispensa o disclaimer e
+    navega até a lista de documentos. Não afirma que o BRA tem documentos
+    ali (EdisonTD é fonte secundária, focada em países fora do PRADO) — só
+    que o fluxo roda sem quebrar e devolve uma lista (mesmo que vazia),
+    nunca None. Não depende de nenhuma credencial configurada.
     """
     documentos = _scrape_edison(CANARIO)
     assert documentos is not None, (

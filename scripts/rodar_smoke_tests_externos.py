@@ -11,9 +11,11 @@ Uso:
 Configuração (variáveis de ambiente, mesmas do .env do projeto):
     AKP_TEAMS_WEBHOOK_URL   — webhook do canal Teams pra onde mandar o aviso
                               de falha. Se vazio, só imprime no console.
-    AKP_EDISON_USER/PASS    — opcionais; sem eles o teste de login do
-                              EdisonTD é pulado automaticamente (não conta
-                              como falha).
+    AKP_EDISON_USER/PASS    — opcionais; o EdisonTD não exige login de
+                              verdade (só um disclaimer com botão "OK",
+                              dispensado automaticamente). Só preencha se
+                              um dia a página passar a pedir usuário/senha
+                              real.
 
 Agendamento (Windows Task Scheduler):
     1. Task Scheduler → Create Task

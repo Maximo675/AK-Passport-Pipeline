@@ -7,18 +7,22 @@ Usado como fonte secundária para países NÃO cobertos pelo PRADO
 
 Fluxo:
   1. Verifica cache local (JSON). Se país já consultado, retorna do cache.
-  2. Usa Playwright para navegar até /country-browser/ e encontrar o ID numérico
-     do país. Faz login automático se necessário.
-  3. Navega para /document-type-browser/{country_id} e extrai os documentos.
+  2. Usa Playwright para navegar até /country-browser/. O site não exige
+     login de verdade — só um aviso/termo de uso com um botão "OK" (ou
+     "Accept"/"Agree") pra dispensar antes de liberar o acesso completo.
+     `_aceitar_disclaimer` cuida disso. Um formulário de usuário/senha real
+     só é tentado (via `_do_login`) no caso raro de a página realmente
+     exigir credenciais — hoje isso não acontece na prática.
+  3. Encontra o ID numérico do país e navega para
+     /document-type-browser/{country_id} pra extrair os documentos.
   4. Salva resultado no cache para execuções futuras.
 
 Pré-requisitos:
   pip install playwright pycountry
   playwright install chromium
 
-  Credenciais nas variáveis de ambiente:
-    AKP_EDISON_USER = seu_usuario
-    AKP_EDISON_PASS = sua_senha
+  AKP_EDISON_USER / AKP_EDISON_PASS são OPCIONAIS — só usadas no fallback
+  raro de login real (ver acima). Não são necessárias pro fluxo normal.
 """
 from __future__ import annotations
 
@@ -133,6 +137,48 @@ def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
     return None
 
 
+def _aceitar_disclaimer(page, alpha3: str) -> bool:
+    """
+    O EdisonTD não exige login de verdade pra navegação básica — só mostra
+    um aviso/termo de uso (disclaimer) com um botão de confirmação antes de
+    liberar o acesso completo. Essa função procura e clica nesse botão.
+
+    Tenta múltiplos textos (PT/EN/NL, já que o site é da polícia holandesa)
+    e, se não encontrar nada clicável, assume que não havia disclaimer pra
+    dispensar (não é necessariamente um erro — algumas sessões/cookies já
+    vêm com o termo aceito).
+
+    Retorna True se clicou em algo ou se não havia nada a dispensar.
+    """
+    textos_botao = [
+        "OK", "Ok", "Accept", "I agree", "I Agree", "Agree",
+        "Akkoord", "Doorgaan", "Continue", "Confirm",
+    ]
+    for texto in textos_botao:
+        try:
+            botao = page.get_by_role("button", name=texto, exact=False)
+            if botao.count() > 0:
+                botao.first.click(timeout=3_000)
+                page.wait_for_load_state("networkidle", timeout=10_000)
+                _log.debug("[EDISON] %s — disclaimer dispensado (botão '%s').", alpha3, texto)
+                return True
+        except Exception:
+            continue
+        try:
+            link = page.get_by_role("link", name=texto, exact=False)
+            if link.count() > 0:
+                link.first.click(timeout=3_000)
+                page.wait_for_load_state("networkidle", timeout=10_000)
+                _log.debug("[EDISON] %s — disclaimer dispensado (link '%s').", alpha3, texto)
+                return True
+        except Exception:
+            continue
+
+    # Nada encontrado pra clicar — provavelmente não havia disclaimer nessa
+    # navegação (ex: cookie de sessão anterior já aceitou).
+    return True
+
+
 def _do_login(page, alpha3: str) -> bool:
     """Preenche o formulário de login. Retorna True se bem-sucedido."""
     if not (EDISON_USER and EDISON_PASS):
@@ -168,7 +214,9 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
     Acessa o EdisonTD e busca documentos de viagem do país informado.
 
     Fluxo:
-      1. Navega para /country-browser/ — faz login se redirecionado.
+      1. Navega para /country-browser/ — dispensa o disclaimer/termo de uso
+         (sem login real; só cai no fallback de usuário/senha se sobrar um
+         campo de senha na página).
       2. Procura o link do país (pelo alpha3 ou nome em inglês).
       3. Navega para /document-type-browser/{id} e extrai documentos.
 
@@ -210,8 +258,14 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
                 browser.close()
                 return None
 
-            # ── Passo 2: Login automático se redirecionado ────────────────────
-            if "login" in page.url.lower():
+            # ── Passo 2: dispensa disclaimer/termo de uso, se aparecer ─────────
+            # O site normalmente NÃO exige login de verdade — só um aviso com
+            # botão de confirmação (ver _aceitar_disclaimer). Só tentamos o
+            # fluxo de usuário/senha (_do_login) no caso raro de sobrar um
+            # campo de senha na página mesmo depois de dispensar o aviso.
+            _aceitar_disclaimer(page, alpha3)
+
+            if page.query_selector("input[type='password']"):
                 if not _do_login(page, alpha3):
                     browser.close()
                     return None

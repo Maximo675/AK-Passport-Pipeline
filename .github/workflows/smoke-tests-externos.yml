@@ -1,0 +1,44 @@
+name: Smoke tests externos (PRADO / EdisonTD)
+
+# Roda os testes de tests/test_prado_edisontd_smoke.py — verificam se o
+# PRADO e o EdisonTD (fontes externas via Playwright) continuam acessíveis
+# e se os seletores de scraping ainda batem com o HTML real dos sites.
+#
+# Roda no runner do GitHub (não na máquina compartilhada com o n8n), então
+# não compete por CPU/RAM com o ak-passport-api nem exige manter nenhuma
+# máquina local ligada.
+
+on:
+  schedule:
+    # 09:00 UTC = 06:00 em Brasília (Brasil não observa horário de verão
+    # desde 2019, então não há ajuste sazonal a considerar aqui).
+    - cron: "0 9 * * *"
+  workflow_dispatch: {}   # permite rodar manualmente pela aba Actions
+
+jobs:
+  smoke-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instala dependências do projeto
+        run: pip install -r requirements.txt
+
+      - name: Instala o Chromium do Playwright (+ libs de sistema)
+        run: playwright install --with-deps chromium
+
+      - name: Roda smoke tests e notifica o Teams em caso de falha
+        env:
+          # Configure em Settings > Secrets and variables > Actions.
+          # Sem AKP_TEAMS_WEBHOOK_URL o script só imprime no log do job.
+          AKP_TEAMS_WEBHOOK_URL: ${{ secrets.AKP_TEAMS_WEBHOOK_URL }}
+          # Opcionais — o EdisonTD não exige login de verdade (só um
+          # disclaimer com botão "OK", dispensado automaticamente). Só
+          # preencha se um dia a página passar a pedir usuário/senha real.
+          AKP_EDISON_USER: ${{ secrets.AKP_EDISON_USER }}
+          AKP_EDISON_PASS: ${{ secrets.AKP_EDISON_PASS }}
+        run: python scripts/rodar_smoke_tests_externos.py
