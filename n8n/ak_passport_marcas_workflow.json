@@ -1,0 +1,1161 @@
+{
+  "name": "AK Passport — Análise Marcas UV + Jira (com Loop, Filtro e Limite)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "170d30f7-ea9e-4618-baee-c634eb730931",
+      "name": "Schedule Semanal",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -480,
+        17312
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.100.10.54:8000/pipeline/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "ngrok-skip-browser-warning",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "a1b2c3d4-e5f6-4001-9001-111111110001",
+      "name": "Dispara Pipeline Oracle",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -480,
+        17456
+      ],
+      "notes": "Dispara o pipeline Python (ak_passport_pipeline) que baixa e processa o que há de novo direto no bucket OCI (fonte primária). marcas_selecionadas_uv_ano passa a ser só referência de comparação, usada dentro de identificar_documentos_novos_vs_db."
+    },
+    {
+      "parameters": {
+        "amount": 15
+      },
+      "id": "a1b2c3d4-e5f6-4002-9002-111111110002",
+      "name": "Aguarda Pipeline",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -320,
+        17456
+      ],
+      "webhookId": "a1b2c3d4-e5f6-4002-9002-222222220002",
+      "notes": "Espera entre checagens de status — o pipeline pode levar minutos (download OCI + validação + OCR + IA-web)."
+    },
+    {
+      "parameters": {
+        "url": "http://10.100.10.54:8000/pipeline/status",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "ngrok-skip-browser-warning",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "a1b2c3d4-e5f6-4003-9003-111111110003",
+      "name": "Verifica Status Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -160,
+        17456
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "running",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-e5f6-4004-9004-111111110004",
+      "name": "Pipeline Concluiu?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        0,
+        17456
+      ],
+      "notes": "true (status != running): terminou (done ou error) -> checa se deu erro. false: continua rodando -> volta para Aguarda Pipeline."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "error",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-e5f6-4005-9005-111111110005",
+      "name": "Pipeline Deu Erro?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        160,
+        17456
+      ],
+      "notes": "true (status == error): ignora e encerra esta execução, não busca gaps com sumário potencialmente antigo/inconsistente. false (status == done): segue para Busca Gaps."
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-e5f6-4006-9006-111111110006",
+      "name": "Execução Ignorada (Erro)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        160,
+        17600
+      ],
+      "notes": "Pipeline (/pipeline/run) terminou com status='error'. Por decisão do usuário: ignora e não processa gaps nesta execução (evita usar sumário de uma execução anterior bem-sucedida)."
+    },
+    {
+      "parameters": {
+        "url": "http://10.100.10.54:8000/marcas/gaps-oracle",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "ngrok-skip-browser-warning",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "fd2a3899-5693-4388-bfe9-49a254726372",
+      "name": "Busca Gaps",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -208,
+        17312
+      ],
+      "notes": "Fonte primária agora é o bucket OCI (via /pipeline/run + /marcas/gaps-oracle). Se n8n não estiver na mesma máquina, troque localhost pelo IP interno do servidor."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.has_gaps }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "83ca852e-3c4b-49c4-be8a-fa31d1c21300",
+      "name": "Tem Gaps?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        80,
+        17312
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "gaps",
+        "options": {}
+      },
+      "id": "b81783bd-46c2-4e90-b8d9-306041f03b5b",
+      "name": "Divide Gaps",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        368,
+        17088
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://10.100.10.54:8000/jira/cards/{{ $json.cod }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "453e9bbc-7e79-443b-b606-4113179e3d01",
+      "name": "Busca Cards Jira",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        17088
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "continueOnFail": true,
+      "notes": "retryOnFail: tenta de novo em caso de falha transiente (rede/Jira 5xx/429) antes de desistir. continueOnFail=true: se mesmo assim falhar, o item segue (tratado como 'sem card' pelo 'Já tem Card?' a seguir) em vez de travar os outros itens do lote."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "81893095-1a2b-4536-91c3-c23eada7c8e4",
+      "name": "Já tem Card?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1232,
+        17024
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://10.100.10.54:8000/pipeline/modelos_novos/{{ $('Divide Gaps').item.json.cod }}/{{ $('Divide Gaps').item.json.subtipo }}/imagem_uv",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "ngrok-skip-browser-warning",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "442477dc-a4db-44e5-b8f2-f2a418805ed1",
+      "name": "Busca Imagem UV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2384,
+        16864
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "var gap = $('Divide Gaps').item.json;\nvar img = $input.item.json;\n\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || '?';\nvar sub = String(gap.subtipo || '1');\nvar ano_arquivo = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo = gap.motivo === 'nao_treinado' ? 'País nunca treinado no banco' : 'Versão mais recente encontrada na pasta';\n\n// Ano desconhecido (ND) na pasta — tenta descobrir via busca IA-web (PRADO/EdisonTD/Keesing/FRONTEX)\n// antes de mandar para o Jira, para o time de anotação já ter um ano de referência.\nvar ano_sugerido = null;\nvar confianca_ano = null;\nvar citacoes_ano = [];\nif (gap.motivo === 'ano_desconhecido') {\n  try {\n    var respAno = await this.helpers.httpRequest({\n      method: 'GET',\n      url: 'http://10.100.10.54:8000/marcas/buscar-ano/' + cod + '/' + tipo + '/' + sub,\n      headers: { 'X-API-Key': $vars.AKP_API_KEY },\n      json: true,\n      timeout: 45000\n    });\n    if (respAno && respAno.encontrado) {\n      ano_sugerido = respAno.ano;\n      confianca_ano = respAno.confianca;\n      citacoes_ano = respAno.citacoes || [];\n    }\n  } catch (e) {\n    // Busca de ano falhou (timeout, sem chave configurada etc.) — segue sem\n    // sugestão, não deve bloquear a análise de qualidade da imagem.\n  }\n  gap.ano_sugerido = ano_sugerido;\n  gap.confianca_ano = confianca_ano;\n  gap.citacoes_ano = citacoes_ano;\n}\n\nvar PAIS_STATUS = {\n  \"BOL\": \"Bolívia | Treinado e validado\",\n  \"AUT\": \"Áustria | Treinado\",\n  \"BEL\": \"Bélgica | Treinado\",\n  \"BGR\": \"Bulgária | Análise pausada — deixado de lado por enquanto\",\n  \"CYP\": \"Chipre | Treinado\",\n  \"CZE\": \"Tchéquia | Treinado\",\n  \"DEU\": \"Alemanha | Treinado\",\n  \"DNK\": \"Dinamarca | Treinado\",\n  \"ESP\": \"Espanha | Treinado\",\n  \"EST\": \"Estónia | Treinado\",\n  \"FIN\": \"Finlândia | Treinado\",\n  \"FRA\": \"França | Treinado — precisa de segunda revisão\",\n  \"GRC\": \"Grécia | Treinado\",\n  \"HRV\": \"Croácia | Treinado\",\n  \"HUN\": \"Hungria | Sem dados suficientes para treinar\",\n  \"IRL\": \"Irlanda | Treinado\",\n  \"ITA\": \"Itália | Treinado\",\n  \"LTU\": \"Lituânia | Treinado\",\n  \"LUX\": \"Luxemburgo | Treinado — pode ser melhorado\",\n  \"LVA\": \"Letónia | Treinado\",\n  \"MLT\": \"Malta | Treinado\",\n  \"NLD\": \"Países Baixos | ATENÇÃO: passaporte novo detectado na pasta\",\n  \"POL\": \"Polónia | Treinado\",\n  \"PRT\": \"Portugal | ATENÇÃO: possível passaporte novo — falta site de apoio melhor\",\n  \"ROU\": \"Roménia | Será treinado em breve — ainda não no banco\",\n  \"SVK\": \"Eslováquia | Será treinado em breve — ainda não no banco\",\n  \"SVN\": \"Eslovénia | Treinado\",\n  \"SWE\": \"Suécia | Treinado\",\n  \"CHE\": \"Suíça | Treinado\",\n  \"ISL\": \"Islândia | Treinado\",\n  \"NOR\": \"Noruega | Em treinamento recente\",\n  \"LIE\": \"Liechtenstein | Banco de dados desatualizado — necessita atualização\",\n  \"AFG\": \"Afeganistão | Treinado\",\n  \"AGO\": \"Angola | Card publicado no Jira — aguardando ação\",\n  \"AIA\": \"Anguila | Sem dados no banco — nunca treinado\",\n  \"ALB\": \"Albânia | Treinado — passaportes disponíveis são muito antigos\",\n  \"AND\": \"Andorra | Treinado\",\n  \"ARE\": \"Emirados Árabes Unidos | Treinado\",\n  \"ARG\": \"Argentina | Treinado\",\n  \"ARM\": \"Arménia | ATENÇÃO: possível passaporte novo — sites de referência sem datas\",\n  \"AUS\": \"Austrália | Treinado\",\n  \"AZE\": \"Azerbaijão | Treinado\",\n  \"BDI\": \"Burundi | Treinado\",\n  \"BEN\": \"Benim | ATENÇÃO: possível passaporte novo\",\n  \"BFA\": \"Burkina Faso | Treinado\",\n  \"BGD\": \"Bangladeche | ATENÇÃO: possível passaporte novo\",\n  \"BHR\": \"Barém | Treinado\",\n  \"BHS\": \"Bahamas | Não treinável — falta site de apoio adequado\",\n  \"BIH\": \"Bósnia-Herzegovina | Treinado\",\n  \"BLR\": \"Bielorrússia | Treinado\",\n  \"BLZ\": \"Belize | ATENÇÃO: possível passaporte novo\",\n  \"BMU\": \"Bermudas | Sem dados no banco — nunca treinado\",\n  \"BRA\": \"Brasil | Treinado\",\n  \"BRN\": \"Brunei | Em treinamento recente\",\n  \"BTN\": \"Butão | Treinado\",\n  \"BWA\": \"Botsuana | Treinado\",\n  \"CAF\": \"República Centro-Africana | Documentos insuficientes para treinar\",\n  \"CAN\": \"Canadá | Treinado\",\n  \"CHL\": \"Chile | Treinado\",\n  \"CHN\": \"China | ATENÇÃO: possível passaporte novo — faltam ferramentas adequadas\",\n  \"CIV\": \"Côte d'Ivoire | Treinado\",\n  \"CMR\": \"Camarões | Treinado\",\n  \"COD\": \"República Democrática do Congo | Treinado\",\n  \"COG\": \"República do Congo | Tentativa feita — ferramentas não 100% atualizadas\",\n  \"COL\": \"Colômbia | ATENÇÃO: possivelmente passaporte novo\",\n  \"COM\": \"Comores | Treinado\",\n  \"CPV\": \"Cabo Verde | Treinado\",\n  \"CRI\": \"Costa Rica | Em treinamento recente\",\n  \"CUB\": \"Cuba | Treinado\",\n  \"DJI\": \"Jibuti | Treinado\",\n  \"DMA\": \"Domínica | Treinado\",\n  \"DOM\": \"República Dominicana | Em treinamento recente\",\n  \"DZA\": \"Argélia | Em treinamento recente\",\n  \"ECU\": \"Equador | Treinado\",\n  \"EGY\": \"Egito | ATENÇÃO: pode necessitar ferramenta de análise melhor\",\n  \"ERI\": \"Eritreia | Sem dados no banco — nunca treinado\",\n  \"ETH\": \"Etiópia | Treinado\",\n  \"FRO\": \"Ilhas Faroé | Sem dados no banco — nunca treinado\",\n  \"GAB\": \"Gabão | Treinado\",\n  \"GBD\": \"Cidadão Território Ultramarino Britânico | Sem dados no banco\",\n  \"GBR\": \"Reino Unido | Em treinamento recente\",\n  \"GEO\": \"Geórgia | Em treinamento recente\",\n  \"GGY\": \"Guernsey | Sem dados no banco — nunca treinado\",\n  \"GHA\": \"Gana | Em treinamento recente\",\n  \"GIB\": \"Gibraltar | Sem dados no banco — nunca treinado\",\n  \"GTM\": \"Guatemala | Treinado\",\n  \"GIN\": \"Guiné | Treinado\",\n  \"GMB\": \"Gâmbia | Treinado\",\n  \"GNB\": \"Guiné-Bissau | Sem data nos sites de referência — não determinável\",\n  \"GNQ\": \"Guiné Equatorial | Sem data nos sites de referência — não determinável\",\n  \"GRD\": \"Grenada | Treinado\",\n  \"GRL\": \"Gronelândia | Sem dados no banco — nunca treinado\",\n  \"GUY\": \"Guiana | Treinado\",\n  \"HKG\": \"Hong Kong | Sem dados no banco — nunca treinado\",\n  \"HND\": \"Honduras | Treinado\",\n  \"HTI\": \"Haiti | Em treinamento recente\",\n  \"IMN\": \"Ilha de Man | Sem dados no banco — nunca treinado\",\n  \"IND\": \"Índia | Treinado\",\n  \"IRN\": \"Irã | Treinado\",\n  \"IRQ\": \"Iraque | Treinado\",\n  \"ISR\": \"Israel | Treinado\",\n  \"JAM\": \"Jamaica | Dados de referência muito antigos para treinar\",\n  \"JEY\": \"Jersey | Sem dados no banco — nunca treinado\",\n  \"JOR\": \"Jordânia | Treinado\",\n  \"JPN\": \"Japão | Em treinamento recente\",\n  \"KAZ\": \"Cazaquistão | Sem dados no banco — nunca treinado\",\n  \"KEN\": \"Quénia | Treinado — seria bom ter ferramenta melhor\",\n  \"KGZ\": \"Quirguizistão | Treinado\",\n  \"KHM\": \"Camboja | Treinado\",\n  \"KNA\": \"São Cristóvão e Neves | Treinado — seria bom ter ferramenta melhor\",\n  \"KOR\": \"República da Coreia | Treinado\",\n  \"KWT\": \"Kuwait | Treinado — seria bom ter ferramenta melhor\",\n  \"LAO\": \"Laos | Treinado — seria bom ter ferramenta melhor\",\n  \"LBR\": \"Libéria | Treinado\",\n  \"LBN\": \"Líbano | Treinado — seria bom ter ferramenta melhor\",\n  \"LBY\": \"Líbia | Treinado\",\n  \"LKA\": \"Sri Lanka | Dados de referência muito antigos para treinar\",\n  \"LSO\": \"Lesoto | Treinado\",\n  \"MAC\": \"Macau | Sem data nos sites de referência — não determinável\",\n  \"MAR\": \"Marrocos | Dados de referência muito antigos para treinar\",\n  \"MCO\": \"Mónaco | Treinado\",\n  \"MDA\": \"Moldávia | Treinado\",\n  \"MDG\": \"Madagáscar | Treinado\",\n  \"MDV\": \"Maldivas | Treinado\",\n  \"MEX\": \"México | Treinado\",\n  \"MKD\": \"Macedónia do Norte | ATENÇÃO: data de classificação inserida errada no banco\",\n  \"MLI\": \"Mali | Banco de dados desatualizado — necessita atualização\",\n  \"MNE\": \"Montenegro | Treinado\",\n  \"MNG\": \"Mongólia | Treinado\",\n  \"MOZ\": \"Moçambique | Treinado\",\n  \"MRT\": \"Mauritânia | Treinado\",\n  \"MSR\": \"Monserrate | Sem dados no banco — nunca treinado\",\n  \"MWI\": \"Maláui | Treinado — seria bom ter ferramenta melhor\",\n  \"MYS\": \"Malásia | Treinado\",\n  \"NAM\": \"Namíbia | Treinado\",\n  \"NCL\": \"Nova Caledónia | Sem dados no banco — nunca treinado\",\n  \"NGA\": \"Nigéria | Treinado\",\n  \"NIC\": \"Nicarágua | Treinado\",\n  \"NPL\": \"Nepal | Treinado\",\n  \"NZL\": \"Nova Zelândia | Treinado\",\n  \"OMN\": \"Omã | Sem data no banco de dados\",\n  \"PAK\": \"Paquistão | Treinado\",\n  \"PAN\": \"Panamá | Treinado\",\n  \"PER\": \"Peru | Treinado\",\n  \"PHL\": \"Filipinas | Treinado\",\n  \"PLW\": \"Palau | Treinado\",\n  \"PRK\": \"Coreia do Norte | Treinado\",\n  \"PRY\": \"Paraguai | Treinado\",\n  \"PSE\": \"Territórios Palestinianos | Treinado\",\n  \"PYF\": \"Polinésia Francesa | Sem dados no banco — nunca treinado\",\n  \"QAT\": \"Catar | Treinado — seria bom ter ferramenta melhor\",\n  \"RKS\": \"Kosovo | Treinado\",\n  \"RUS\": \"Rússia | Treinado — seria bom ter ferramenta melhor\",\n  \"RWA\": \"Ruanda | Treinado\",\n  \"SAU\": \"Arábia Saudita | Treinado\",\n  \"SDN\": \"Sudão | Treinado — seria bom ter ferramenta melhor\",\n  \"SEN\": \"Senegal | Treinado — seria bom ter ferramenta melhor\",\n  \"SGP\": \"Singapura | Treinado — seria bom ter ferramenta melhor\",\n  \"SHN\": \"Santa Helena | Sem dados no banco — nunca treinado\",\n  \"SLE\": \"Serra Leoa | Falta site de análise melhor\",\n  \"SLV\": \"El Salvador | Falta site de análise melhor\",\n  \"SMR\": \"São Marinho | Treinado\",\n  \"SOM\": \"Somália | Falta site de análise melhor\",\n  \"SRB\": \"Sérvia | Treinado\",\n  \"SSD\": \"Sudão do Sul | Falta site de análise melhor\",\n  \"STP\": \"São Tomé e Príncipe | Falta site de análise melhor\",\n  \"SUR\": \"Suriname | Validado\",\n  \"SYC\": \"Seicheles | Treinado\",\n  \"SYR\": \"Síria | Treinado\",\n  \"TCA\": \"Ilhas Turcas e Caicos | Falta site de análise melhor\",\n  \"TCD\": \"Chade | Falta site de análise melhor\",\n  \"TGO\": \"Togo | Treinado — seria bom ter ferramenta melhor\",\n  \"THA\": \"Tailândia | Treinado\",\n  \"TKM\": \"Turquemenistão | Treinado\",\n  \"TLS\": \"Timor-Leste | Falta site de análise melhor\",\n  \"TUN\": \"Tunísia | ATENÇÃO: banco desatualizado — sites mostram passaportes novos\",\n  \"TUR\": \"Turquia | Treinado\",\n  \"TUV\": \"Tuvalu | Treinado\",\n  \"TWN\": \"Taiwan | Treinado\",\n  \"TZA\": \"Tanzânia | ATENÇÃO: banco desatualizado — sites mostram passaportes novos\",\n  \"UAP\": \"Pessoal da União Africana | Sem dados no banco — nunca treinado\",\n  \"UGA\": \"Uganda | Treinado\",\n  \"UKR\": \"Ucrânia | ATENÇÃO: passaporte novo inserido para treinamento recentemente\",\n  \"UNO\": \"Funcionário das Nações Unidas | Treinado\",\n  \"URY\": \"Uruguai | Treinado\",\n  \"USA\": \"Estados Unidos | Treinado\",\n  \"UZB\": \"Uzbequistão | Falta site de análise melhor\",\n  \"VAT\": \"Vaticano | ATENÇÃO: banco desatualizado — sites mostram passaportes novos\",\n  \"VEN\": \"Venezuela | Falta site de análise melhor\",\n  \"VGB\": \"Ilhas Virgens Britânicas | ATENÇÃO: banco desatualizado — sites mostram passaportes novos\",\n  \"VNM\": \"Vietname | Treinado\",\n  \"YEM\": \"Iémen | Falta site de análise melhor\",\n  \"ZAF\": \"África do Sul | Falta site de análise melhor\",\n  \"ZMB\": \"Zâmbia | Treinado — seria bom ter ferramenta melhor\",\n  \"ZWE\": \"Zimbabué | Em treinamento recente\",\n  \"XEC\": \"CEDEAO | Treinado\",\n  \"XOM\": \"Ordem de Malta | Sem dados no banco — nunca treinado\",\n  \"XPO\": \"INTERPOL | Sem dados no banco — nunca treinado\",\n  \"INT\": \"Organizações Internacionais | Sem dados no banco — nunca treinado\"\n};\n\nvar status_pais = PAIS_STATUS[cod] || 'Status desconhecido';\nvar b64 = img.image_b64 || '';\nvar mime = img.mime || 'image/jpeg';\nvar has_image = b64.length > 100;\n\nvar sys = [\n  'Você é especialista sênior em análise de segurança de documentos de identidade e passaportes ICAO.',\n  '',\n  'CONTEXTO DO PROJETO:',\n  'Este sistema analisa imagens UV de passaportes para alimentar um banco de treinamento de rede neural.',\n  'Os países já foram avaliados manualmente por um analista. O status de cada país reflete o conhecimento acumulado.',\n  '',\n  'RESPONSABILIDADE CRÍTICA:',\n  'Uma imagem de má qualidade JAMAIS deve ser aprovada — corrompe o modelo de IA.',\n  'Seja EXTREMAMENTE rigoroso. Em caso de dúvida, classifique como ERRO_CAPTURA ou INCONCLUSIVO.',\n  '',\n  'COMO USAR O STATUS DO PAÍS (campo \\'Status de treinamento conhecido\\' no contexto):',\n  '- \\'Treinado\\' → compare marcas com o banco. Se aparecerem marcas novas = MODELO_NOVO.',\n  '- \\'ATENÇÃO: possível passaporte novo\\' → seja rigoroso na detecção de marcas novas.',\n  '- \\'ATENÇÃO: banco desatualizado\\' → alta probabilidade de MODELO_NOVO se imagem for boa.',\n  '- \\'Em treinamento recente\\' → pode já estar no banco; verifique cuidadosamente.',\n  '- \\'Sem dados no banco\\' → qualquer imagem boa é potencialmente treinável = MODELO_NOVO.',\n  '- \\'Falta site de análise melhor\\' ou \\'Dados muito antigos\\' → prefira INCONCLUSIVO.',\n  '- \\'Análise pausada\\' ou \\'Documentos insuficientes\\' → INCONCLUSIVO salvo evidência clara.',\n  '',\n  'AVALIE A QUALIDADE DA CAPTURA UV (OBRIGATÓRIO ANTES DE ANALISAR MARCAS):',\n  '1. ILUMINAÇÃO: Uniforme. Sombras ou gradientes = ERRO_CAPTURA.',\n  '2. FOCO: Marcas fluorescentes nítidas. Borrado = ERRO_CAPTURA.',\n  '3. ENQUADRAMENTO: Documento completo e reto. Cortado ou rotacionado = ERRO_CAPTURA.',\n  '4. CONTRASTE: Marcas UV destacadas em fundo escuro. Fundo claro ou lavado = ERRO_CAPTURA.',\n  '5. INTERFERÊNCIA: Reflexos de luz branca contaminando a imagem = ERRO_CAPTURA.',\n  '6. RESOLUÇÃO: Muito baixa para identificar detalhes = INCONCLUSIVO.',\n  '',\n  'ANÁLISE DAS MARCAS (só execute se a captura for BOA ou ACEITAVEL):',\n  '- Compare as marcas detectadas na imagem com o status conhecido do país.',\n  '- Marcas extras (não esperadas) + boa captura = MODELO_NOVO.',\n  '- Marcas faltando pode ser erro de captura ou versão diferente do documento.',\n  '',\n  'CLASSIFICAÇÕES FINAIS:',\n  '- CONFIRMADO: Boa captura + marcas condizem com o banco.',\n  '- MODELO_NOVO: Boa captura + marcas novas não presentes no banco.',\n  '- ERRO_CAPTURA: Qualquer problema de qualidade que impeça análise confiável.',\n  '- INCONCLUSIVO: Captura aceitável mas sem conclusão confiável.',\n  '',\n  'Responda SOMENTE com JSON válido, sem texto adicional.'\n].join('\\n');\n\nvar ctx = [\n  'País: ' + cod + ' | Tipo: ' + tipo + ' | Subtipo: ' + sub,\n  'Arquivo: ' + (img.filename || gap.filename),\n  'Ano do arquivo na pasta: ' + ano_arquivo,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Motivo da análise: ' + motivo,\n  'Status de treinamento conhecido: ' + status_pais\n].join('\\n');\n\nvar fmt = JSON.stringify({\n  classificacao: 'CONFIRMADO|MODELO_NOVO|ERRO_CAPTURA|INCONCLUSIVO',\n  confianca: 0,\n  qualidade_captura: 'BOA|ACEITAVEL|RUIM',\n  problemas_captura: [],\n  marcas_detectadas: [],\n  marcas_faltando: [],\n  marcas_extras: [],\n  descricao: '...',\n  recomendacao: '...'\n});\n\nvar user_content;\nif (has_image) {\n  user_content = [\n    { type: 'text', text: ctx + '\\n\\nResponda APENAS com: ' + fmt },\n    { type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + b64, detail: 'high' } }\n  ];\n} else {\n  user_content = [{ type: 'text', text: ctx + '\\n(Imagem indisponível)\\n\\nResponda APENAS com: ' + fmt }];\n}\n\nreturn [{ json: {\n  sys: sys,\n  user_text: ctx + '\\n\\nResponda APENAS com: ' + fmt,\n  b64: b64,\n  mime: mime,\n  gap: gap,\n  filename: img.filename || gap.filename\n} }];"
+      },
+      "id": "e0cbab17-a9e1-4f50-afd4-5f4bf17c48d3",
+      "name": "Prepara Análise IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2656,
+        16864
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    model: 'gpt-5-chat-latest',\n    messages: [\n      { role: 'system', content: $json.sys },\n      {\n        role: 'user',\n        content: [\n          { type: 'text', text: $json.user_text },\n          { type: 'image_url', image_url: { url: 'data:' + $json.mime + ';base64,' + $json.b64, detail: 'high' } }\n        ]\n      }\n    ],\n    max_tokens: 800,\n    temperature: 0.1\n  })\n}}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "382adbc6-74f4-4f1f-8700-7d292dd7edbd",
+      "name": "GPT-4o Vision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2944,
+        16864
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "gQfIZ4eWQN59b5T8",
+          "name": "DPF-Analyzer"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "notes": "Se falhar (ex: sem crédito na OpenAI, timeout, 5xx), n8n roteia o item pro output de erro (índice 1), que vai pro 'Claude Fallback' em vez de travar o workflow."
+    },
+    {
+      "parameters": {
+        "jsCode": "var prev = $('Prepara Análise IA').item.json;\nvar resp = $input.item.json;\n\nvar ai = {\n  classificacao: 'INCONCLUSIVO',\n  confianca: 0,\n  qualidade_captura: 'RUIM',\n  problemas_captura: ['Erro ao processar resposta'],\n  marcas_detectadas: [],\n  marcas_faltando: [],\n  marcas_extras: [],\n  descricao: 'Erro ao processar resposta da IA',\n  recomendacao: 'Revisão manual necessária'\n};\n\ntry {\n  var content = resp.choices[0].message.content;\n  var clean = content.replace(/```json?\\n?/g,'').replace(/```\\n?/g,'').trim();\n  ai = JSON.parse(clean);\n} catch(e) {\n  ai.descricao = 'Erro de parsing: ' + String(e);\n}\n\nreturn [{ json: {\n  ...ai,\n  gap: prev.gap,\n  filename: prev.filename\n} }];"
+      },
+      "id": "1bd85d8a-870d-4434-9dde-233293e05c0b",
+      "name": "Processa Resposta IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3216,
+        16864
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.qualidade_captura }}",
+              "rightValue": "RUIM",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4cf61df2-670c-4aaa-87b0-d88aeae15108",
+      "name": "Classificação Automática Conclusiva?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3504,
+        16864
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "var ai = $input.item.json;\nvar gap = ai.gap || {};\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || 'P';\nvar sub = gap.subtipo || '1';\nvar ano = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo_label = gap.motivo === 'versao_mais_recente' ? 'Versão Mais Recente' : 'País Não Treinado';\n\nvar summary = '[AK-PASS] ' + cod + ' — ' + tipo + ' Subtipo ' + sub + ' (' + ano + ') — REVISÃO MANUAL (classificação automática inconclusiva)';\n\nvar linhas = [\n  '== Análise UV Automatizada — CLASSIFICAÇÃO AUTOMÁTICA INCONCLUSIVA ==',\n  '',\n  'País: ' + cod,\n  'Arquivo: ' + (ai.filename || gap.filename || 'N/A'),\n  'Ano do arquivo: ' + ano,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Motivo do gap: ' + motivo_label,\n].concat(gap.motivo === 'ano_desconhecido' ? (gap.ano_sugerido ? [\n  'Ano sugerido (busca IA-web): ' + gap.ano_sugerido + ' (confiança: ' + (gap.confianca_ano || '?') + ')',\n  'Fontes: ' + ((gap.citacoes_ano || []).join(', ') || '—')\n] : [\n  'Ano sugerido (busca IA-web): não encontrado — revisão manual necessária.'\n]) : []).concat([\n  '',\n  '== Motivo da Classificação Inconclusiva ==',\n  'Qualidade da captura (segundo a IA): ' + ai.qualidade_captura,\n  'Problemas apontados: ' + (ai.problemas_captura||[]).join(', '),\n  'Descrição: ' + ai.descricao,\n  '',\n  '== Observação ==',\n  'O rascunho de anotação (PSD) já foi gerado automaticamente para este arquivo —',\n  'o trabalho de anotação NÃO está bloqueado por esta pendência. Foi a classificação',\n  'automática das marcas de segurança que ficou inconclusiva; é isso — não',\n  'necessariamente a captura em si — que precisa de revisão manual.',\n  '',\n  '== Ação Necessária ==',\n  'Revisar manualmente o rascunho gerado e confirmar as marcas de segurança e o ano',\n  'do documento (usando a sugestão acima, se houver). Recapturar a imagem UV apenas',\n  'se a revisão confirmar que a captura em si é o problema.'\n]);\n\nreturn [{ json: {\n  summary: summary,\n  description: linhas.join('\\n'),\n  labels: [cod, 'passport-uv', 'classificacao-inconclusiva'],\n  classificacao: 'REVISAO_MANUAL',\n  cod: cod,\n  ano: ano,\n  filename: ai.filename || gap.filename\n} }];"
+      },
+      "id": "d726a432-9248-45c6-9583-1edc15648541",
+      "name": "Registra Pendência de Revisão",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3776,
+        16912
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "var ai = $input.item.json;\nvar gap = ai.gap || {};\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || 'P';\nvar sub = gap.subtipo || '1';\nvar ano = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo_label = gap.motivo === 'versao_mais_recente' ? 'Versão Mais Recente' : 'País Não Treinado';\n\nvar summary = '[AK-PASS] ' + cod + ' — ' + tipo + ' Subtipo ' + sub + ' (' + ano + ') — ' + motivo_label;\n\nvar linhas = [\n  '== Análise UV Automatizada ==',\n  '',\n  'País: ' + cod,\n  'Arquivo: ' + (ai.filename || gap.filename || 'N/A'),\n  'Ano do arquivo: ' + ano,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Motivo: ' + (gap.motivo || '?'),\n].concat(gap.motivo === 'ano_desconhecido' ? (gap.ano_sugerido ? [\n  'Ano sugerido (busca IA-web): ' + gap.ano_sugerido + ' (confiança: ' + (gap.confianca_ano || '?') + ')',\n  'Fontes: ' + ((gap.citacoes_ano || []).join(', ') || '—')\n] : [\n  'Ano sugerido (busca IA-web): não encontrado — revisão manual necessária.'\n]) : []).concat([\n  '',\n  '== Resultado da IA ==',\n  'Classificação: ' + ai.classificacao,\n  'Confiança: ' + ai.confianca + '%',\n  'Qualidade da captura: ' + ai.qualidade_captura,\n  '',\n  'Marcas detectadas: ' + (ai.marcas_detectadas||[]).join(', '),\n  'Marcas faltando: ' + (ai.marcas_faltando||[]).join(', '),\n  'Marcas extras (novas): ' + (ai.marcas_extras||[]).join(', '),\n  '',\n  'Descrição: ' + ai.descricao,\n  'Recomendação: ' + ai.recomendacao,\n  '',\n  '== Ação Necessária ==',\n  ai.classificacao === 'MODELO_NOVO'\n    ? 'NOVO PASSAPORTE CONFIRMADO: Executar fluxo do dpf-database-generator para treinar o modelo.'\n    : 'Verificar manualmente e confirmar se requer treinamento.'\n]);\n\nreturn [{ json: {\n  summary: summary,\n  description: linhas.join('\\n'),\n  labels: [cod, 'passport-uv', (ai.classificacao||'inconclusivo').toLowerCase()],\n  classificacao: ai.classificacao,\n  cod: cod,\n  ano: ano,\n  filename: ai.filename || gap.filename\n} }];"
+      },
+      "id": "25918ba8-02bc-4ef6-8b3c-c9549b8fb740",
+      "name": "Prepara Dados Jira",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3776,
+        16704
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-opus-4-5', max_tokens: 800, system: $('Prepara Análise IA').item.json.sys, messages: [{ role: 'user', content: [{ type: 'text', text: $('Prepara Análise IA').item.json.user_text + '\\n\\nResponda APENAS com JSON válido, sem markdown.' }, { type: 'image', source: { type: 'base64', media_type: $('Prepara Análise IA').item.json.mime, data: $('Prepara Análise IA').item.json.b64 } }] }] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "ccc6c424-5b4a-4cad-ae60-f46aa36d1c8a",
+      "name": "Claude Fallback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2768,
+        17024
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "anthropicApi": {
+          "id": "SUBSTITUIR",
+          "name": "Claude API"
+        }
+      },
+      "notes": "Só é chamado quando o GPT-4o Vision falha. Autentica via credencial nativa 'Claude API' (Anthropic) em vez de $vars.ANTHROPIC_API_KEY — n8n injeta o header x-api-key automaticamente. continueOnFail=true: se o fallback também falhar, 'Processa Resposta Claude' já trata isso (classifica como INCONCLUSIVO para revisão manual) em vez de travar o loop inteiro."
+    },
+    {
+      "parameters": {
+        "jsCode": "var prev = $('Prepara Análise IA').item.json;\nvar resp = $input.item.json;\n\nvar ai = {\n  classificacao: 'INCONCLUSIVO',\n  confianca: 0,\n  qualidade_captura: 'RUIM',\n  problemas_captura: ['Erro ao processar resposta Claude'],\n  marcas_detectadas: [],\n  marcas_faltando: [],\n  marcas_extras: [],\n  descricao: 'Erro ao processar resposta Claude',\n  recomendacao: 'Revisão manual necessária'\n};\n\ntry {\n  var content = resp.content[0].text;\n  var clean = content.replace(/```json?\\n?/g,'').replace(/```\\n?/g,'').trim();\n  ai = JSON.parse(clean);\n} catch(e) {\n  ai.descricao = 'Erro de parsing Claude: ' + String(e);\n}\n\nreturn [{ json: { ...ai, gap: prev.gap, filename: prev.filename } }];"
+      },
+      "id": "4db18508-1303-4388-a893-3d4a01336b59",
+      "name": "Processa Resposta Claude",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3216,
+        17072
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.100.10.54:8000/jira/criar",
+        "sendHeaders": true,
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ summary: $json.summary, description: $json.description, labels: $json.labels }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "0a8210d5-3838-4ea6-ad0e-105f957b3e6e",
+      "name": "Cria Issue Jira",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4064,
+        16704
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "continueOnFail": true,
+      "notes": "retryOnFail: tenta de novo antes de desistir (rede/Jira 5xx/429). continueOnFail=true: se falhar mesmo assim, esse item pula sem card (os nós seguintes já têm continueOnFail e toleram isso) em vez de travar os outros ~390 itens do loop."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://10.100.10.54:8000/marcas/gerar-rascunho/{{ $json.filename }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "a67fad89-ae0e-427f-b003-0b7cc47b7d6f",
+      "name": "Gerar Rascunho PSD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4064,
+        16944
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true,
+      "notes": "Gera o PSD de rascunho (BASE+UV+IR+máscara OpenCV) assim que o card é criado, deixando pronto em ANOTACAO_DIR pro dev já abrir e só 'dar uma polida' no GIMP. continueOnFail=true: uma falha aqui não deve travar a criação do card."
+    },
+    {
+      "parameters": {},
+      "id": "329a74aa-7568-449b-82be-9cb5211d05f5",
+      "name": "Sem Gaps — Finaliza",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        368,
+        17504
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "30e9cef2-2cea-45da-8aa3-b902772d68fb",
+      "name": "Card Criado — Fim",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4336,
+        16752
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f1",
+              "leftValue": "={{ $json.cod }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "f2",
+              "leftValue": "={{ $json.filename }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "977d4440-86c2-456b-98b0-1ab373d566c2",
+      "name": "Filtra Válidos",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        576,
+        17088
+      ],
+      "notes": "Remove gaps sem código de país ou sem nome de arquivo antes de gastar chamadas de IA/Jira com eles."
+    },
+    {
+      "parameters": {
+        "batchSize": 5,
+        "options": {}
+      },
+      "id": "97543dc5-8533-486a-b5b9-440369cb6a35",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        800,
+        17088
+      ],
+      "notes": "Processa os gaps em lotes pequenos, com pausa entre eles, em vez de disparar todas as chamadas de IA de uma vez."
+    },
+    {
+      "parameters": {},
+      "id": "5bf128c6-8dd9-4c88-9a35-3343a9b287f9",
+      "name": "Aguarda Próximo Item",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4272,
+        17168
+      ],
+      "notes": "Ponto de convergência: tanto os itens que já tinham card (pulados) quanto os que tiveram card criado chegam aqui antes de liberar o próximo lote."
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "e8acb8b2-b51b-47f4-85a7-c60e6ff8592f",
+      "name": "Aguarda Entre Lotes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4512,
+        17168
+      ],
+      "webhookId": "05a51ec7-df01-4ee9-93be-d605bf3a0891",
+      "notes": "Pequena pausa entre lotes para não estourar rate limit da OpenAI/Anthropic."
+    },
+    {
+      "parameters": {},
+      "id": "473a2514-3187-44de-a6cb-989dbcfa19e7",
+      "name": "Análise Concluída",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        672,
+        17456
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://10.100.10.54:8000/jira/anexar-zip/{{ $json.key }}/{{ $('Prepara Dados Jira').item.json.cod }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "8f13189d-40bf-4e6c-aaca-5e8339b15e75",
+      "name": "Anexar ZIP Jira",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4064,
+        16820
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true,
+      "notes": "Anexa ao card recem-criado um ZIP com as imagens do passaporte novo a ser treinado (pipeline/api/server.py::anexar_zip_jira). continueOnFail=true: uma falha aqui nao deve travar o loop."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://10.100.10.54:8000/anotacao/registrar-mapa/{{ $('Cria Issue Jira').item.json.key }}/{{ $('Prepara Dados Jira').item.json.filename }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "a6f262c6-492c-48f6-8bb5-1dde8714899f",
+      "name": "Registra Mapa Anotação",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4064,
+        16880
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true,
+      "notes": "Grava o mapeamento issue_key <-> rascunho PSD (pipeline/api/server.py::registrar_mapa_anotacao) para o watcher de ANOTACAO_DIR/concluido/ anexar automaticamente o PSD final no card depois que o dev termina a polida manual no GIMP. continueOnFail=true: uma falha aqui nao deve travar o loop."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Semanal": {
+      "main": [
+        [
+          {
+            "node": "Dispara Pipeline Oracle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispara Pipeline Oracle": {
+      "main": [
+        [
+          {
+            "node": "Aguarda Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aguarda Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Verifica Status Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verifica Status Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Pipeline Concluiu?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pipeline Concluiu?": {
+      "main": [
+        [
+          {
+            "node": "Pipeline Deu Erro?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aguarda Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pipeline Deu Erro?": {
+      "main": [
+        [
+          {
+            "node": "Execução Ignorada (Erro)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Busca Gaps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Busca Gaps": {
+      "main": [
+        [
+          {
+            "node": "Tem Gaps?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem Gaps?": {
+      "main": [
+        [
+          {
+            "node": "Divide Gaps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sem Gaps — Finaliza",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Busca Cards Jira": {
+      "main": [
+        [
+          {
+            "node": "Já tem Card?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Já tem Card?": {
+      "main": [
+        [
+          {
+            "node": "Aguarda Próximo Item",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Busca Imagem UV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Busca Imagem UV": {
+      "main": [
+        [
+          {
+            "node": "Prepara Análise IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepara Análise IA": {
+      "main": [
+        [
+          {
+            "node": "GPT-4o Vision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4o Vision": {
+      "main": [
+        [
+          {
+            "node": "Processa Resposta IA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claude Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Processa Resposta IA": {
+      "main": [
+        [
+          {
+            "node": "Classificação Automática Conclusiva?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Fallback": {
+      "main": [
+        [
+          {
+            "node": "Processa Resposta Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Processa Resposta Claude": {
+      "main": [
+        [
+          {
+            "node": "Classificação Automática Conclusiva?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classificação Automática Conclusiva?": {
+      "main": [
+        [
+          {
+            "node": "Prepara Dados Jira",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Registra Pendência de Revisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registra Pendência de Revisão": {
+      "main": [
+        [
+          {
+            "node": "Gerar Rascunho PSD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepara Dados Jira": {
+      "main": [
+        [
+          {
+            "node": "Cria Issue Jira",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Gerar Rascunho PSD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cria Issue Jira": {
+      "main": [
+        [
+          {
+            "node": "Anexar ZIP Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Divide Gaps": {
+      "main": [
+        [
+          {
+            "node": "Filtra Válidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtra Válidos": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Análise Concluída",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Busca Cards Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aguarda Próximo Item": {
+      "main": [
+        [
+          {
+            "node": "Aguarda Entre Lotes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aguarda Entre Lotes": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gerar Rascunho PSD": {
+      "main": [
+        [
+          {
+            "node": "Card Criado — Fim",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Aguarda Próximo Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anexar ZIP Jira": {
+      "main": [
+        [
+          {
+            "node": "Registra Mapa Anotação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registra Mapa Anotação": {
+      "main": [
+        [
+          {
+            "node": "Card Criado — Fim",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Aguarda Próximo Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "0341bf73-b67c-4f20-9c1c-8a607bb863a6",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "33738330930e3881dd5571eca013f36ddf8aab20e4ea5c1f2ebaf4a2b4668ac6"
+  },
+  "id": "z6oUe554MSuJ9MJP",
+  "tags": []
+}

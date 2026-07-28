@@ -1,0 +1,12 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}"
+  ],
+  "pylint.args": [
+    "--init-hook=import sys; sys.path.insert(0, '${workspaceFolder}')"
+  ],
+  "pylint.interpreter": [
+    "${workspaceFolder}\\.venv\\Scripts\\python.exe"
+  ]
+}

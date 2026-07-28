@@ -1,0 +1,422 @@
+﻿{
+  "name": "AK Passport — Análise IA + Jira + Teams",
+  "nodes": [
+    {
+      "id": "trig-schedule",
+      "name": "Trigger Semanal",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "parameters": {
+        "rule": { "interval": [{ "field": "weeks", "weeksInterval": 1 }] }
+      },
+      "notes": "Roda toda semana. Ajuste em Settings > Timezone. Para rodar manualmente: clique em Execute Workflow."
+    },
+    {
+      "id": "http-run",
+      "name": "Dispara Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://SEU_NGROK.ngrok-free.app/pipeline/run",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "ngrok-skip-browser-warning", "value": "true" }] },
+        "options": { "timeout": 15000, "allowUnauthorizedCerts": true }
+      },
+      "notes": "CONFIGURAR: substitua SEU_NGROK pela URL do ngrok rodando na sua máquina."
+    },
+    {
+      "id": "wait-initial",
+      "name": "Aguarda 30s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [720, 300],
+      "parameters": { "amount": 30, "unit": "seconds" }
+    },
+    {
+      "id": "http-status",
+      "name": "Verifica Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300],
+      "parameters": {
+        "url": "https://SEU_NGROK.ngrok-free.app/pipeline/status",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "ngrok-skip-browser-warning", "value": "true" }] },
+        "options": { "allowUnauthorizedCerts": true }
+      }
+    },
+    {
+      "id": "if-running",
+      "name": "Ainda Rodando?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1200, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "c1", "leftValue": "={{ $json.status }}", "rightValue": "running", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "wait-retry",
+      "name": "Aguarda 60s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1200, 500],
+      "parameters": { "amount": 60, "unit": "seconds" }
+    },
+    {
+      "id": "http-report",
+      "name": "Busca Relatório",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1440, 300],
+      "parameters": {
+        "url": "https://SEU_NGROK.ngrok-free.app/pipeline/relatorio/resumo",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "ngrok-skip-browser-warning", "value": "true" }] },
+        "options": { "allowUnauthorizedCerts": true }
+      }
+    },
+    {
+      "id": "if-attention",
+      "name": "Requer Atenção?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1680, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "c2", "leftValue": "={{ $json.requer_atencao }}", "rightValue": 0, "operator": { "type": "number", "operation": "gt" } }],
+          "combinator": "and"
+        }
+      },
+      "notes": "True se houver MODELO_NOVO ou AGUARDA_INVESTIGACAO > 0"
+    },
+    {
+      "id": "http-packages",
+      "name": "Busca Modelos Novos",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1920, 100],
+      "parameters": {
+        "url": "https://SEU_NGROK.ngrok-free.app/pipeline/modelos_novos/pacotes",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "ngrok-skip-browser-warning", "value": "true" }] },
+        "options": { "allowUnauthorizedCerts": true }
+      }
+    },
+    {
+      "id": "code-normalize",
+      "name": "Normaliza Modelos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2160, 100],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst raw = items[0] ? items[0].json : null;\nif (!raw) return [{ json: { _empty: true } }];\nconst list = Array.isArray(raw) ? raw : (raw.body && Array.isArray(raw.body) ? raw.body : []);\nif (list.length === 0) return [{ json: { _empty: true } }];\nreturn list.map(function(m) { return { json: m }; });"
+      }
+    },
+    {
+      "id": "if-has-models",
+      "name": "Tem Modelos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2400, 100],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "c3", "leftValue": "={{ $json._empty }}", "rightValue": true, "operator": { "type": "boolean", "operation": "notEquals" } }],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "split-models",
+      "name": "Itera Modelos",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [2640, 100],
+      "parameters": { "batchSize": 1, "options": {} }
+    },
+    {
+      "id": "http-db-country",
+      "name": "Busca País no DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2880, 100],
+      "parameters": {
+        "url": "={{ 'https://SEU_NGROK.ngrok-free.app/pipeline/db/country/' + ($json['CÓD'] || $json.COD || 'XX') }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "ngrok-skip-browser-warning", "value": "true" }] },
+        "options": { "allowUnauthorizedCerts": true }
+      }
+    },
+    {
+      "id": "http-uv-image",
+      "name": "Busca Imagem UV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3120, 100],
+      "parameters": {
+        "url": "={{ 'https://SEU_NGROK.ngrok-free.app/pipeline/modelos_novos/' + ($('Itera Modelos').item.json['CÓD'] || $('Itera Modelos').item.json.COD || 'XX') + '/' + ($('Itera Modelos').item.json['SUBTIPO'] || '1') + '/imagem_uv' }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "ngrok-skip-browser-warning", "value": "true" }] },
+        "options": { "allowUnauthorizedCerts": true, "response": { "response": { "neverError": true } } }
+      },
+      "notes": "continueOnFail=true: se não houver imagem UV, análise segue só com dados do banco."
+    },
+    {
+      "id": "code-prep-gpt",
+      "name": "Prepara Análise IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3360, 100],
+      "parameters": {
+        "jsCode": "var model_item = $('Itera Modelos').item.json;\nvar db_data = $('Busca País no DB').item.json;\nvar uv_data = $('Busca Imagem UV').item.json || {};\n\nvar cod = (model_item['CÓD'] || model_item['COD'] || 'XX').toUpperCase();\nvar tipo = model_item['TIPO'] || '?';\nvar sub = String(model_item['SUBTIPO'] || '1');\nvar ocorr = model_item['OCORRÊNCIAS'] || model_item['OCORRENCIAS'] || 0;\nvar erros = model_item['ERROS'] || '?';\nvar treinado = model_item['pais_treinado'] || false;\n\n// Base de conhecimento por país (status de análise e treinamento)\nvar PAIS_STATUS = {\n  'BOL':'Treinado e validado',\n  'AUT':'Treinado',\n  'BEL':'Treinado',\n  'BGR':'Análise pausada temporariamente',\n  'CYP':'Treinado',\n  'CZE':'Treinado',\n  'DEU':'Treinado',\n  'DNK':'Treinado',\n  'ESP':'Treinado',\n  'EST':'Treinado',\n  'FIN':'Treinado',\n  'FRA':'Treinado — requer segunda revisão',\n  'GRC':'Treinado',\n  'HRV':'Treinado',\n  'HUN':'Sem dados suficientes',\n  'IRL':'Treinado',\n  'ITA':'Treinado',\n  'LTU':'Treinado',\n  'LUX':'Treinado — pode ser melhorado',\n  'LVA':'Treinado',\n  'MLT':'Treinado',\n  'NLD':'Possível passaporte novo detectado',\n  'POL':'Treinado',\n  'PRT':'Possível passaporte novo — necessita site de apoio melhor',\n  'ROU':'Será treinado em breve',\n  'SVK':'Será treinado em breve',\n  'SVN':'Treinado',\n  'SWE':'Treinado',\n  'CHE':'Treinado',\n  'ISL':'Treinado',\n  'NOR':'Em treinamento',\n  'LIE':'Banco de dados desatualizado — requer atualização',\n  'AFG':'Treinado',\n  'AGO':'Publicado no Jira para revisão',\n  'AIA':'Sem dados no banco',\n  'ALB':'Treinado — passaportes muito antigos',\n  'AND':'Treinado',\n  'ARE':'Treinado',\n  'ARG':'Treinado',\n  'ARM':'Possível passaporte novo — sem datas nos sites de comparação',\n  'AUS':'Treinado',\n  'AZE':'Treinado',\n  'BDI':'Treinado',\n  'BEN':'Possível passaporte novo',\n  'BFA':'Treinado',\n  'BGD':'Possível passaporte novo',\n  'BHR':'Treinado',\n  'BHS':'Necessita site de apoio melhor para treinar',\n  'BIH':'Treinado',\n  'BLR':'Treinado',\n  'BLZ':'Possível passaporte novo',\n  'BMU':'Sem dados no banco',\n  'BRA':'Treinado',\n  'BRN':'Em treinamento recente',\n  'BTN':'Treinado',\n  'BWA':'Treinado',\n  'CAF':'Documentos insuficientes para treinar',\n  'CAN':'Treinado',\n  'CHL':'Treinado',\n  'CHN':'Possível passaporte novo — necessita ferramentas melhores',\n  'CIV':'Treinado',\n  'CMR':'Treinado',\n  'COD':'Treinado',\n  'COG':'Tentativa de identificação — ferramentas não 100% atualizadas',\n  'COL':'Possível passaporte novo',\n  'COM':'Treinado',\n  'CPV':'Treinado',\n  'CRI':'Em treinamento',\n  'CUB':'Treinado',\n  'DJI':'Treinado',\n  'DMA':'Treinado',\n  'DOM':'Em treinamento',\n  'DZA':'Em treinamento',\n  'ECU':'Treinado',\n  'EGY':'Necessita ferramenta melhor de análise',\n  'ERI':'Sem dados no banco',\n  'ETH':'Treinado',\n  'FRO':'Sem dados no banco',\n  'GAB':'Treinado',\n  'GBD':'Sem dados no banco',\n  'GBR':'Em treinamento',\n  'GEO':'Em treinamento',\n  'GGY':'Sem dados no banco',\n  'GHA':'Em treinamento',\n  'GIB':'Sem dados no banco',\n  'GTM':'Treinado',\n  'GIN':'Treinado',\n  'GMB':'Treinado',\n  'GNB':'Sem data nas ferramentas para determinar versão',\n  'GNQ':'Sem data nas ferramentas para determinar versão',\n  'GRD':'Treinado',\n  'GRL':'Sem dados no banco',\n  'GUY':'Treinado',\n  'HKG':'Sem dados no banco',\n  'HND':'Treinado',\n  'HTI':'Em treinamento',\n  'IMN':'Sem dados no banco',\n  'IND':'Treinado',\n  'IRN':'Treinado',\n  'IRQ':'Treinado',\n  'ISR':'Treinado',\n  'JAM':'Dados muito antigos nas ferramentas',\n  'JEY':'Sem dados no banco',\n  'JOR':'Treinado',\n  'JPN':'Em treinamento',\n  'KAZ':'Sem dados no banco',\n  'KEN':'Treinado — ferramenta de análise poderia ser melhor',\n  'KGZ':'Treinado',\n  'KHM':'Treinado',\n  'KNA':'Treinado — ferramenta de análise poderia ser melhor',\n  'KOR':'Treinado',\n  'KWT':'Treinado — ferramenta de análise poderia ser melhor',\n  'LAO':'Treinado — ferramenta de análise poderia ser melhor',\n  'LBR':'Treinado',\n  'LBN':'Treinado — ferramenta de análise poderia ser melhor',\n  'LBY':'Treinado',\n  'LKA':'Dados muito antigos nas ferramentas',\n  'LSO':'Treinado',\n  'MAC':'Sem data nas ferramentas para determinar versão',\n  'MAR':'Dados muito antigos nas ferramentas',\n  'MCO':'Treinado',\n  'MDA':'Treinado',\n  'MDG':'Treinado',\n  'MDV':'Treinado',\n  'MEX':'Treinado',\n  'MKD':'Data errada na classificação — requer correção',\n  'MLI':'Banco de dados desatualizado',\n  'MNE':'Treinado',\n  'MNG':'Treinado',\n  'MOZ':'Treinado',\n  'MRT':'Treinado',\n  'MSR':'Sem dados no banco',\n  'MWI':'Treinado — ferramenta de análise poderia ser melhor',\n  'MYS':'Treinado',\n  'NAM':'Treinado',\n  'NCL':'Sem dados no banco',\n  'NGA':'Treinado',\n  'NIC':'Treinado',\n  'NPL':'Treinado',\n  'NZL':'Treinado',\n  'OMN':'Sem data no banco de dados',\n  'PAK':'Treinado',\n  'PAN':'Treinado',\n  'PER':'Treinado',\n  'PHL':'Treinado',\n  'PLW':'Treinado',\n  'PRK':'Treinado',\n  'PRY':'Treinado',\n  'PSE':'Treinado',\n  'PYF':'Sem dados no banco',\n  'QAT':'Treinado — ferramenta de análise poderia ser melhor',\n  'RKS':'Treinado',\n  'RUS':'Treinado — ferramenta de análise poderia ser melhor',\n  'RWA':'Treinado',\n  'SAU':'Treinado',\n  'SDN':'Treinado — ferramenta de análise poderia ser melhor',\n  'SEN':'Treinado — ferramenta de análise poderia ser melhor',\n  'SGP':'Treinado — ferramenta de análise poderia ser melhor',\n  'SHN':'Sem dados no banco',\n  'SLE':'Necessita site melhor de análise',\n  'SLV':'Necessita site melhor de análise',\n  'SMR':'Treinado',\n  'SOM':'Necessita site melhor de análise',\n  'SRB':'Treinado',\n  'SSD':'Necessita site melhor de análise',\n  'STP':'Necessita site melhor de análise',\n  'SUR':'Validado',\n  'SYC':'Treinado',\n  'SYR':'Treinado',\n  'TCA':'Necessita site melhor de análise',\n  'TCD':'Necessita site melhor de análise',\n  'TGO':'Treinado — ferramenta de análise poderia ser melhor',\n  'THA':'Treinado',\n  'TKM':'Treinado',\n  'TLS':'Necessita site melhor de análise',\n  'TUN':'Banco de dados desatualizado — passaportes novos nos sites de análise',\n  'TUR':'Treinado',\n  'TUV':'Treinado',\n  'TWN':'Treinado',\n  'TZA':'Banco de dados desatualizado — passaportes novos nos sites de análise',\n  'UAP':'Sem dados no banco',\n  'UGA':'Treinado',\n  'UKR':'Passaporte novo em treinamento',\n  'UNO':'Treinado',\n  'URY':'Treinado',\n  'USA':'Treinado',\n  'UZB':'Necessita site melhor de análise',\n  'VAT':'Banco de dados desatualizado — passaportes novos nos sites de análise',\n  'VEN':'Necessita site melhor de análise',\n  'VGB':'Banco de dados desatualizado — passaportes novos nos sites de análise',\n  'VNM':'Treinado',\n  'YEM':'Necessita site melhor de análise',\n  'ZAF':'Necessita site melhor de análise',\n  'ZMB':'Treinado — ferramenta de análise poderia ser melhor',\n  'ZWE':'Em treinamento',\n  'XEC':'Treinado',\n  'XOM':'Sem dados no banco',\n  'XPO':'Sem dados no banco',\n  'INT':'Sem dados no banco'\n};\n\nvar status_pais = PAIS_STATUS[cod] || 'Status desconhecido';\n\nvar known_layers = [];\nif (db_data.trained && Array.isArray(db_data.models)) {\n  db_data.models.forEach(function(m) {\n    (m.layers || []).forEach(function(l) {\n      if (known_layers.indexOf(l) === -1) known_layers.push(l);\n    });\n  });\n}\n\nvar layers_str = known_layers.length > 0 ? known_layers.join(', ') : 'Nenhuma — país não treinado';\nvar b64 = uv_data.image_b64 || '';\nvar mime = uv_data.mime || 'image/jpeg';\nvar has_image = b64.length > 100;\n\nvar sys = [\n  'Você é especialista sênior em análise de segurança de documentos de identidade e passaportes ICAO.',\n  '',\n  'RESPONSABILIDADE CRÍTICA: Esta análise determina se uma imagem será enviada ao desenvolvedor para treinar uma rede neural.',\n  'Uma imagem de má qualidade ou mal capturada enviada ao desenvolvedor é INÚTIL e desperdiça tempo de treinamento.',\n  'Seja EXTREMAMENTE rigoroso. Em caso de dúvida, classifique como ERRO_CAPTURA ou INCONCLUSIVO.',\n  '',\n  'CRITÉRIOS DE QUALIDADE DA CAPTURA UV (avalie ANTES das marcas):',\n  '1. ILUMINAÇÃO: A luz UV deve estar uniforme. Sombras, reflexos ou gradientes indicam captura ruim.',\n  '2. FOCO: As marcas fluorescentes devem estar nítidas. Imagem borrada = ERRO_CAPTURA.',\n  '3. ENQUADRAMENTO: O documento deve estar completamente visível e reto. Cortes ou rotação = ERRO_CAPTURA.',\n  '4. CONTRASTE: As marcas UV devem se destacar claramente do fundo escuro. Fundo claro ou lavado = ERRO_CAPTURA.',\n  '5. AUSÊNCIA DE INTERFERÊNCIA: Reflexos de luz branca contaminando a imagem UV = ERRO_CAPTURA.',\n  '6. RESOLUÇÃO: Imagem muito pequena ou pixelada para identificar detalhes das marcas = INCONCLUSIVO.',\n  '',\n  'CRITÉRIOS DE ANÁLISE DAS MARCAS DE SEGURANÇA:',\n  '- Compare TODAS as marcas detectadas com as marcas conhecidas do banco de treinamento.',\n  '- Marcas extras (não conhecidas) podem indicar MODELO_NOVO — mas só se a captura for de boa qualidade.',\n  '- Marcas faltando podem indicar erro de captura ou versão diferente do passaporte.',\n  '- Para países sem dados no banco, analise apenas a qualidade da captura.',\n  '',\n  'CLASSIFICAÇÕES:',\n  '- CONFIRMADO: Captura boa + marcas batem com o banco.',\n  '- MODELO_NOVO: Captura boa + marcas novas detectadas não presentes no banco.',\n  '- ERRO_CAPTURA: Qualquer problema de qualidade na imagem UV que impeça análise confiável.',\n  '- INCONCLUSIVO: Captura aceitável mas não é possível determinar com confiança.',\n  '',\n  'Responda SOMENTE com JSON válido, sem texto adicional.'\n].join('\\n');\nvar ctx = 'País: ' + cod + ' | Tipo: ' + tipo + ' | Subtipo: ' + sub + '\\nStatus de treinamento: ' + status_pais + '\\nMarcas UV conhecidas no banco: ' + layers_str + '\\nErros detectados pelo pipeline: ' + erros + ' (' + ocorr + ' ocorrências)';\nvar fmt = 'Responda APENAS com: {\"classificacao\":\"CONFIRMADO ou MODELO_NOVO ou ERRO_CAPTURA ou INCONCLUSIVO\",\"confianca\":0,\"marcas_detectadas\":[],\"marcas_faltando\":[],\"marcas_extras\":[],\"qualidade_captura\":\"BOA ou RUIM ou ACEITAVEL\",\"problemas_captura\":[],\"descricao\":\"...\",\"recomendacao\":\"...\"}';\n\nvar user_content;\nif (has_image) {\n  user_content = [{ type: 'text', text: ctx + '\\n' + fmt }, { type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + b64, detail: 'high' } }];\n} else {\n  user_content = [{ type: 'text', text: ctx + '\\n' + fmt + '\\n(Imagem UV indisponível — analise apenas com dados do banco)' }];\n}\n\nvar body = {\n  model: 'gpt-4o',\n  messages: [\n    { role: 'system', content: sys },\n    { role: 'user', content: user_content }\n  ],\n  max_tokens: 500,\n  temperature: 0.1\n};\n\nreturn [{ json: { request_body: body, cod: cod, tipo: tipo, sub: sub, ocorr: ocorr, erros: erros, treinado: treinado, known_layers: known_layers, has_image: has_image, model_item: model_item } }];"
+      }
+    },
+    {
+      "id": "http-gpt4o",
+      "name": "GPT-4o Vision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3600, 100],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": { "timeout": 60000 }
+      },
+      "notes": "CONFIGURAR: adicione as credenciais da OpenAI API em N8N > Credentials > OpenAI API."
+    },
+    {
+      "id": "code-parse-gpt",
+      "name": "Processa Resposta IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3840, 100],
+      "parameters": {
+        "jsCode": "var prev = $('Prepara Análise IA').item.json;\nvar resp = $input.item.json;\n\nvar ai = {\n  classificacao: 'INCONCLUSIVO',\n  confianca: 0,\n  marcas_detectadas: [],\n  marcas_faltando: [],\n  marcas_extras: [],\n  descricao: 'Erro ao processar resposta da IA',\n  recomendacao: 'Revisão manual necessária'\n};\n\ntry {\n  var content = resp.choices[0].message.content;\n  var clean = content.replace(/```json?\\n?/g, '').replace(/```\\n?/g, '').trim();\n  ai = JSON.parse(clean);\n} catch(e) {\n  ai.descricao = 'Erro de parsing: ' + String(e);\n}\n\nreturn [{ json: Object.assign({}, prev, { ai: ai }) }];"
+      }
+    },
+    {
+      "id": "code-prep-jira",
+      "name": "Prepara Dados Jira",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4080, 100],
+      "parameters": {
+        "jsCode": "var d = $input.item.json;\nvar m = d.model_item;\nvar ai = d.ai;\n\nvar pais = m['PAÍS'] || m['PAIS'] || d.cod;\nvar cod = d.cod;\nvar emoji_map = { 'CONFIRMADO': '✅', 'MODELO_NOVO': '🆕', 'ERRO_CAPTURA': '⚠️' };\nvar emoji = emoji_map[ai.classificacao] || '🔍';\n\nvar summary = '[Passport] ' + emoji + ' ' + ai.classificacao + ' — ' + pais + ' (' + cod + ')';\n\nvar layers_treino = (d.known_layers || []).join(', ') || 'País não treinado';\nvar det = (ai.marcas_detectadas || []).join(', ') || 'nenhuma';\nvar novas = (ai.marcas_extras || []).join(', ') || 'nenhuma';\nvar falt = (ai.marcas_faltando || []).join(', ') || 'nenhuma';\n\nvar desc = '*Pipeline AK Passport — Análise Automática GPT-4o*\\n\\n';\ndesc += '*Classificação:* ' + ai.classificacao + ' (' + ai.confianca + '% confiança)\\n\\n';\ndesc += '*Análise:* ' + ai.descricao + '\\n\\n';\ndesc += '*Recomendação:* ' + ai.recomendacao + '\\n\\n';\ndesc += '*Marcas UV:*\\n';\ndesc += '| | |\\n|---|---|\\n';\ndesc += '| Treinamento | ' + layers_treino + ' |\\n';\ndesc += '| Detectadas | ' + det + ' |\\n';\ndesc += '| Novas (não treinadas) | ' + novas + ' |\\n';\ndesc += '| Faltando | ' + falt + ' |\\n\\n';\ndesc += '*Dados do artefato:*\\n';\ndesc += '| | |\\n|---|---|\\n';\ndesc += '| País | ' + pais + ' (' + cod + ') |\\n';\ndesc += '| Tipo ICAO | ' + d.tipo + ' |\\n';\ndesc += '| Erros detectados | ' + d.erros + ' |\\n';\ndesc += '| Ocorrências no bucket | ' + d.ocorr + ' |\\n';\ndesc += '| País no banco de treinamento | ' + (d.treinado ? 'Sim' : 'Não') + ' |\\n';\ndesc += '| Imagem UV disponível | ' + (d.has_image ? 'Sim' : 'Não') + ' |';\n\nvar labels = ['passport-pipeline'];\nif (ai.classificacao === 'MODELO_NOVO') { labels.push('modelo-novo'); labels.push('treino-necessario'); }\nif (ai.classificacao === 'ERRO_CAPTURA') labels.push('erro-captura');\nif (!d.treinado) labels.push('pais-nao-treinado');\n\nreturn [{ json: { summary: summary, desc: desc, labels: labels, pais: pais, cod: cod, ai: ai, ocorr: d.ocorr, tipo: d.tipo, erros: d.erros, treinado: d.treinado } }];"
+      }
+    },
+    {
+      "id": "jira-create",
+      "name": "Cria Issue Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [4320, 100],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": { "value": "TP", "mode": "id" },
+        "issuetype": { "value": "Task", "mode": "name" },
+        "summary": "={{ $json.summary }}",
+        "additionalFields": {
+          "description": "={{ $json.desc }}",
+          "labels": "={{ $json.labels }}"
+        }
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": { "id": "CONFIGURE_JIRA", "name": "Jira — AK Passport" }
+      },
+      "notes": "CONFIGURAR: 1) Credentials com API Token do Jira. 2) 'project' value = chave do seu projeto (ex: TP, PP, TRAIN)."
+    },
+    {
+      "id": "code-teams-card",
+      "name": "Monta Card Teams",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4560, 100],
+      "parameters": {
+        "jsCode": "var jira = $('Cria Issue Jira').item.json;\nvar d = $('Prepara Dados Jira').item.json;\nvar ai = d.ai;\n\nvar key = jira.key || jira.id || 'JIRA-?';\nvar domain = 'SEU_DOMINIO.atlassian.net';\nvar jira_url = 'https://' + domain + '/browse/' + key;\n\nvar emoji_map = { 'CONFIRMADO': '✅', 'MODELO_NOVO': '🆕', 'ERRO_CAPTURA': '⚠️' };\nvar color_map = { 'CONFIRMADO': 'good', 'MODELO_NOVO': 'warning', 'ERRO_CAPTURA': 'attention' };\nvar emoji = emoji_map[ai.classificacao] || '🔍';\nvar color = color_map[ai.classificacao] || 'emphasis';\n\nvar card = {\n  type: 'message',\n  attachments: [{\n    contentType: 'application/vnd.microsoft.card.adaptive',\n    content: {\n      '$schema': 'http://adaptivecards.io/schemas/adaptive-card.json',\n      type: 'AdaptiveCard',\n      version: '1.4',\n      body: [\n        { type: 'Container', style: color, bleed: true, items: [{ type: 'TextBlock', text: emoji + ' ' + ai.classificacao + ' — ' + d.pais + ' (' + d.cod + ')', weight: 'Bolder', size: 'Large', wrap: true }] },\n        { type: 'FactSet', facts: [\n          { title: '🌍 País', value: d.pais + ' (' + d.cod + ')' },\n          { title: '📋 Tipo ICAO', value: d.tipo },\n          { title: '🤖 Confiança IA', value: String(ai.confianca) + '%' },\n          { title: '📁 Ocorrências', value: String(d.ocorr) },\n          { title: '🎓 Treinado', value: d.treinado ? 'Sim' : 'Não' },\n          { title: '🎫 Jira', value: key }\n        ]},\n        { type: 'TextBlock', text: ai.descricao, wrap: true, spacing: 'Medium', isSubtle: true },\n        { type: 'TextBlock', text: '**Recomendação:** ' + ai.recomendacao, wrap: true }\n      ],\n      actions: [{ type: 'Action.OpenUrl', title: '🎫 Abrir no Jira', url: jira_url }]\n    }\n  }]\n};\n\nvar email_html = '<h2>' + emoji + ' ' + ai.classificacao + ' — ' + d.pais + ' (' + d.cod + ')</h2>';\nemail_html += '<p><b>Análise GPT-4o:</b> ' + ai.descricao + '</p>';\nemail_html += '<p><b>Recomendação:</b> ' + ai.recomendacao + '</p>';\nemail_html += '<p><b>Confiança:</b> ' + ai.confianca + '%</p>';\nemail_html += '<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse\">';\nemail_html += '<tr><th>Campo</th><th>Valor</th></tr>';\nemail_html += '<tr><td>País</td><td>' + d.pais + ' (' + d.cod + ')</td></tr>';\nemail_html += '<tr><td>Tipo</td><td>' + d.tipo + '</td></tr>';\nemail_html += '<tr><td>Ocorrências</td><td>' + d.ocorr + '</td></tr>';\nemail_html += '<tr><td>País treinado</td><td>' + (d.treinado ? 'Sim' : 'Não') + '</td></tr>';\nemail_html += '</table>';\nemail_html += '<p><a href=\"' + jira_url + '\">Abrir Issue ' + key + ' no Jira →</a></p>';\n\nreturn [{ json: { card: card, email_html: email_html, key: key, jira_url: jira_url, pais: d.pais, cod: d.cod, classificacao: ai.classificacao } }];"
+      },
+      "notes": "CONFIGURAR: substitua SEU_DOMINIO.atlassian.net pelo domínio real do seu Jira."
+    },
+    {
+      "id": "http-teams-model",
+      "name": "Notifica Teams — Modelo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [4800, 100],
+      "parameters": {
+        "method": "POST",
+        "url": "https://COLE_WEBHOOK_DO_SEU_CANAL.webhook.office.com/...",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.card) }}",
+        "options": { "timeout": 10000 }
+      },
+      "notes": "CONFIGURAR: cole a URL do Incoming Webhook do seu canal Teams em Channels > Connectors > Incoming Webhook."
+    },
+    {
+      "id": "email-model",
+      "name": "Envia Email — Modelo",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [5040, 100],
+      "parameters": {
+        "fromEmail": "pipeline@akiyama.com",
+        "toEmail": "devs@akiyama.com",
+        "subject": "={{ '🔍 ' + $json.classificacao + ' — Passaporte ' + $json.pais + ' (' + $json.cod + ')' }}",
+        "emailType": "html",
+        "message": "={{ $json.email_html }}"
+      },
+      "credentials": {
+        "smtp": { "id": "CONFIGURE_SMTP", "name": "SMTP — AK Passport" }
+      },
+      "notes": "CONFIGURAR: credenciais SMTP em N8N Credentials. Ajuste fromEmail e toEmail."
+    },
+    {
+      "id": "code-summary",
+      "name": "Formata Resumo Final",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2640, 340],
+      "parameters": {
+        "jsCode": "var r = $('Busca Relatório').item.json || {};\nvar c = r.contagens || {};\nvar data = new Date().toLocaleDateString('pt-BR');\nvar text = '✅ *AK Passport Pipeline — ' + data + '*\\n\\nTodos os modelos novos foram analisados e reportados.\\n\\nConfirmados: ' + (c.CONFIRMADO || 0) + ' | Novos: ' + (c.MODELO_NOVO || 0) + ' | Sem data: ' + (c.SEM_DATA || 0);\nvar html = '<h2>✅ AK Passport Pipeline — ' + data + '</h2><p>Análise concluída. Cards criados no Jira para todos os modelos novos detectados.</p><p>Confirmados: ' + (c.CONFIRMADO || 0) + ' | Modelos novos: ' + (c.MODELO_NOVO || 0) + '</p>';\nreturn [{ json: { text: text, html: html } }];"
+      }
+    },
+    {
+      "id": "http-teams-summary",
+      "name": "Notifica Teams — Resumo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2880, 340],
+      "parameters": {
+        "method": "POST",
+        "url": "https://COLE_WEBHOOK_DO_SEU_CANAL.webhook.office.com/...",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: { '$schema': 'http://adaptivecards.io/schemas/adaptive-card.json', type: 'AdaptiveCard', version: '1.4', body: [{ type: 'TextBlock', text: $json.text, wrap: true }] } }] }) }}",
+        "options": { "timeout": 10000 }
+      }
+    },
+    {
+      "id": "email-summary",
+      "name": "Envia Email — Resumo",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3120, 340],
+      "parameters": {
+        "fromEmail": "pipeline@akiyama.com",
+        "toEmail": "devs@akiyama.com",
+        "subject": "={{ '📊 AK Passport Pipeline — ' + new Date().toLocaleDateString('pt-BR') }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}"
+      },
+      "credentials": {
+        "smtp": { "id": "CONFIGURE_SMTP", "name": "SMTP — AK Passport" }
+      }
+    },
+    {
+      "id": "code-ok",
+      "name": "Mensagem OK",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1920, 500],
+      "parameters": {
+        "jsCode": "var r = $('Busca Relatório').item.json || {};\nvar c = r.contagens || {};\nvar data = new Date().toLocaleDateString('pt-BR');\nvar text = '✅ *AK Passport Pipeline — ' + data + '*\\n\\nNenhum modelo novo detectado.\\n\\nConfirmados: ' + (c.CONFIRMADO || 0) + ' | Total: ' + (r.total_modelos || 0);\nvar html = '<h2>✅ AK Passport Pipeline — ' + data + '</h2><p>Nenhum modelo novo detectado. Tudo OK.</p><p>Confirmados: ' + (c.CONFIRMADO || 0) + ' | Total: ' + (r.total_modelos || 0) + '</p>';\nreturn [{ json: { text: text, html: html } }];"
+      }
+    },
+    {
+      "id": "http-teams-ok",
+      "name": "Notifica Teams — OK",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2160, 500],
+      "parameters": {
+        "method": "POST",
+        "url": "https://COLE_WEBHOOK_DO_SEU_CANAL.webhook.office.com/...",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'message', text: $json.text }) }}",
+        "options": { "timeout": 10000 }
+      }
+    },
+    {
+      "id": "email-ok",
+      "name": "Envia Email — OK",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2400, 500],
+      "parameters": {
+        "fromEmail": "pipeline@akiyama.com",
+        "toEmail": "devs@akiyama.com",
+        "subject": "={{ '✅ AK Passport OK — ' + new Date().toLocaleDateString('pt-BR') }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}"
+      },
+      "credentials": {
+        "smtp": { "id": "CONFIGURE_SMTP", "name": "SMTP — AK Passport" }
+      }
+    }
+  ],
+
+  "connections": {
+    "Trigger Semanal":        { "main": [[{ "node": "Dispara Pipeline",       "type": "main", "index": 0 }]] },
+    "Dispara Pipeline":       { "main": [[{ "node": "Aguarda 30s",            "type": "main", "index": 0 }]] },
+    "Aguarda 30s":            { "main": [[{ "node": "Verifica Status",        "type": "main", "index": 0 }]] },
+    "Verifica Status":        { "main": [[{ "node": "Ainda Rodando?",         "type": "main", "index": 0 }]] },
+    "Ainda Rodando?": {
+      "main": [
+        [{ "node": "Aguarda 60s",    "type": "main", "index": 0 }],
+        [{ "node": "Busca Relatório","type": "main", "index": 0 }]
+      ]
+    },
+    "Aguarda 60s":            { "main": [[{ "node": "Verifica Status",        "type": "main", "index": 0 }]] },
+    "Busca Relatório":        { "main": [[{ "node": "Requer Atenção?",        "type": "main", "index": 0 }]] },
+    "Requer Atenção?": {
+      "main": [
+        [{ "node": "Busca Modelos Novos", "type": "main", "index": 0 }],
+        [{ "node": "Mensagem OK",         "type": "main", "index": 0 }]
+      ]
+    },
+    "Busca Modelos Novos":    { "main": [[{ "node": "Normaliza Modelos",      "type": "main", "index": 0 }]] },
+    "Normaliza Modelos":      { "main": [[{ "node": "Tem Modelos?",           "type": "main", "index": 0 }]] },
+    "Tem Modelos?": {
+      "main": [
+        [{ "node": "Itera Modelos", "type": "main", "index": 0 }],
+        [{ "node": "Mensagem OK",   "type": "main", "index": 0 }]
+      ]
+    },
+    "Itera Modelos": {
+      "main": [
+        [{ "node": "Busca País no DB",    "type": "main", "index": 0 }],
+        [{ "node": "Formata Resumo Final","type": "main", "index": 0 }]
+      ]
+    },
+    "Busca País no DB":       { "main": [[{ "node": "Busca Imagem UV",        "type": "main", "index": 0 }]] },
+    "Busca Imagem UV":        { "main": [[{ "node": "Prepara Análise IA",     "type": "main", "index": 0 }]] },
+    "Prepara Análise IA":     { "main": [[{ "node": "GPT-4o Vision",          "type": "main", "index": 0 }]] },
+    "GPT-4o Vision":          { "main": [[{ "node": "Processa Resposta IA",   "type": "main", "index": 0 }]] },
+    "Processa Resposta IA":   { "main": [[{ "node": "Prepara Dados Jira",     "type": "main", "index": 0 }]] },
+    "Prepara Dados Jira":     { "main": [[{ "node": "Cria Issue Jira",        "type": "main", "index": 0 }]] },
+    "Cria Issue Jira":        { "main": [[{ "node": "Monta Card Teams",       "type": "main", "index": 0 }]] },
+    "Monta Card Teams":       { "main": [[{ "node": "Notifica Teams — Modelo","type": "main", "index": 0 }]] },
+    "Notifica Teams — Modelo":{ "main": [[{ "node": "Envia Email — Modelo",   "type": "main", "index": 0 }]] },
+    "Envia Email — Modelo":   { "main": [[{ "node": "Itera Modelos",          "type": "main", "index": 0 }]] },
+    "Formata Resumo Final":   { "main": [[{ "node": "Notifica Teams — Resumo","type": "main", "index": 0 }]] },
+    "Notifica Teams — Resumo":{ "main": [[{ "node": "Envia Email — Resumo",   "type": "main", "index": 0 }]] },
+    "Mensagem OK":            { "main": [[{ "node": "Notifica Teams — OK",    "type": "main", "index": 0 }]] },
+    "Notifica Teams — OK":    { "main": [[{ "node": "Envia Email — OK",       "type": "main", "index": 0 }]] }
+  },
+
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

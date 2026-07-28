@@ -1,0 +1,360 @@
+"""
+Configuração centralizada do pipeline.
+Todas as credenciais e caminhos são lidos de variáveis de ambiente.
+"""
+import os
+import warnings
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Silencia o FutureWarning do urllib3 sobre o parâmetro 'strict' (disparado
+# internamente pelo SDK da OCI, fora do nosso controle) — só polui o log a
+# cada chamada de rede, sem nenhuma ação necessária da nossa parte.
+warnings.filterwarnings(
+    "ignore",
+    message=r".*'strict' parameter is no longer needed on Python 3\+.*",
+    category=FutureWarning,
+)
+
+# Precisa rodar AQUI, não em pipeline/api/server.py: `pipeline/__init__.py`
+# importa este módulo (`from pipeline.config import garantir_diretorios`) antes
+# de qualquer outro código do pacote executar, inclusive antes do
+# `load_dotenv()` que já existia no topo de server.py — então, sem esta
+# chamada, todo `os.environ.get(...)` abaixo (ex: AKP_OPENAI_API_KEY) sempre
+# via o ambiente do processo sem o conteúdo do .env, mesmo com o arquivo
+# preenchido corretamente.
+load_dotenv()
+
+# ─── OCI ──────────────────────────────────────────────────────────────────────
+OCI_CONFIG = {
+    "user":        os.environ.get("OCI_USER"),
+    "key_file":    os.environ.get("OCI_KEY_FILE"),
+    "fingerprint": os.environ.get("OCI_FINGERPRINT"),
+    "tenancy":     os.environ.get("OCI_TENANCY"),
+    "region":      os.environ.get("OCI_REGION"),
+    "pass_phrase": os.environ.get("OCI_PASSPHRASE"),
+}
+OCI_NAMESPACE  = os.environ.get("OCI_NAMESPACE")
+OCI_BUCKET     = os.environ.get("OCI_BUCKET", "akpassbucket")
+
+# ─── CAMINHOS LOCAIS ──────────────────────────────────────────────────────────
+USER_PROFILE   = Path(os.environ.get("USERPROFILE", Path.home()))
+PROJECT_DIR    = Path(os.environ.get("AKP_PROJECT_DIR", USER_PROFILE / "akpassfilter"))
+DOWNLOADS_DIR  = PROJECT_DIR / "downloads"
+REPORTS_DIR    = PROJECT_DIR / "reports"
+LISTS_DIR      = PROJECT_DIR / "lists"
+
+
+def _auto_descobrir_marcas_ref(project_dir: Path) -> "Path | None":
+    """
+    Procura automaticamente o diretório ``marcas_selecionadas_uv_ano`` em
+    projetos irmãos (mesmo diretório pai deste projeto).
+
+    Cobre dois padrões comuns de layout:
+      - parent/dpf-database-generator/imgs/marcas_selecionadas_uv_ano
+      - parent/dpf-database-generator-master/dpf-database-generator/imgs/marcas_selecionadas_uv_ano
+    """
+    parent = project_dir.parent
+    target = Path("imgs") / "marcas_selecionadas_uv_ano"
+    try:
+        for sibling in parent.iterdir():
+            if not sibling.is_dir() or sibling.resolve() == project_dir.resolve():
+                continue
+            # Nível 1 direto
+            candidate = sibling / target
+            if candidate.is_dir():
+                return candidate
+            # Nível 2 (projeto dentro de pasta -master ou similar)
+            for sub in sibling.iterdir():
+                if sub.is_dir():
+                    candidate2 = sub / target
+                    if candidate2.is_dir():
+                        return candidate2
+    except PermissionError:
+        pass
+    return None
+
+
+_env_imgs_uv = os.environ.get("AKP_IMGS_UV_DIR")
+if _env_imgs_uv:
+    IMGS_UV_DIR = Path(_env_imgs_uv)
+else:
+    # Busca a partir do diretório do código-fonte (pai de pipeline/), não do
+    # diretório de runtime (PROJECT_DIR), pois o projeto dpf-database-generator
+    # fica junto dos projetos de código, não junto dos dados de runtime.
+    _PIPELINE_SOURCE_ROOT = Path(__file__).parent.parent
+    _discovered = _auto_descobrir_marcas_ref(_PIPELINE_SOURCE_ROOT)
+    IMGS_UV_DIR = _discovered if _discovered else (PROJECT_DIR / "imgs" / "marcas_selecionadas_uv_ano")
+
+# ─── BANCO DE DADOS ───────────────────────────────────────────────────────────
+DB_PATH           = Path(os.environ.get("AKP_DB_PATH", PROJECT_DIR / "passports.db"))
+PATH_LAYERS_JSON  = Path(os.environ.get("AKP_LAYERS_JSON", PROJECT_DIR / "layers_and_metrics.json"))
+PATH_PAISES_ISO   = Path(os.environ.get("AKP_PAISES_ISO", PROJECT_DIR / "paises_iso3166-1.json"))
+PATH_SECURITY_EXE = Path(os.environ.get("AKP_SECURITY_MARKS_EXE", PROJECT_DIR / "ak-security-marks.exe"))
+
+# ─── PLANILHA DE PAÍSES CADASTRADOS ──────────────────────────────────────────
+# CSV com coluna 'alpha3' listando as siglas já presentes no sistema.
+# Pode ser substituído por um SQLite externo via AKP_DB_PAISES_EXT.
+PATH_PAISES_PLANILHA    = Path(os.environ.get("AKP_PAISES_PLANILHA", LISTS_DIR / "paises_planilha.csv"))
+PAISES_PLANILHA_COL     = os.environ.get("AKP_PAISES_COL", "alpha3")
+# SQLite externo (ex: banco do dpf-database-generator). Deixe vazio para não usar.
+PATH_DB_PAISES_EXT      = Path(os.environ.get("AKP_DB_PAISES_EXT", "")) if os.environ.get("AKP_DB_PAISES_EXT") else None
+DB_PAISES_EXT_TABLE     = os.environ.get("AKP_DB_PAISES_EXT_TABLE", "DOCUMENT_ID")
+DB_PAISES_EXT_COL       = os.environ.get("AKP_DB_PAISES_EXT_COL", "country")
+
+# ─── LISTAS ───────────────────────────────────────────────────────────────────
+LIST_BASE_DIR         = LISTS_DIR
+LIST_INVALIDOS        = LISTS_DIR / "arquivos_invalidos.txt"
+LIST_SIGLAS_FILTRADAS = LISTS_DIR / "siglas_filtradas.txt"
+LIST_SIGLAS_NOVAS     = LISTS_DIR / "siglas_novas.txt"
+LIST_SIGLAS_INVALIDAS = LISTS_DIR / "siglas_invalidas_com_arquivos.txt"
+LIST_DOWNLOAD         = LISTS_DIR / "lista_download.txt"
+# Artefatos pulados por não ter as 3 camadas obrigatórias (Wh/Uv/Ir), detectado
+# remotamente (via range-GET no ZIP) ANTES de baixar o arquivo inteiro.
+LIST_SEM_CAMADAS      = LISTS_DIR / "artefatos_sem_camadas.txt"
+
+# ─── FILTROS PADRÃO ───────────────────────────────────────────────────────────
+ERROS_PADRAO = ["11", "12", "13", "14", "15", "16", "17"]
+
+# Códigos de erro ICAO que indicam MODELO DE PASSAPORTE DESCONHECIDO, conforme
+# a tabela oficial de códigos (máscara de bits) e a documentação interna
+# "O Processo de Análise da Base para descoberta de novos documentos":
+#   4  = Modelo de passaporte desconhecido
+#   8  = Marcas de segurança desconhecidas
+#   12 = 4+8, 14 = 2+4+8, 15 = 1+2+4+8
+# Esse é o mesmo resultado que o AKOCR já calcula em campo (Antheus
+# extract_uv_template + distância euclidiana vs. base_emb do modelo treinado,
+# limiar min_dist >= 0.6 → "Modelo não encontrado") — ou seja, é o sinal
+# autoritativo de "documento genuinamente novo", vindo do próprio
+# leitor/classificador já treinado. Outros códigos de ERROS_PADRAO (ex: 11, 16,
+# 17) são falhas de OCR/MRZ sem relação com modelo desconhecido e não devem
+# ser tratados como candidatos a "modelo novo".
+ERROS_MODELO_DESCONHECIDO = {4, 8, 12, 14, 15}
+
+# A DPF não aceita/treina passaportes com modelo anterior a este ano — usado
+# para filtrar sugestões de ano (OCR ou IA-web) que não são relevantes pra
+# treinamento, mesmo que o ano encontrado seja historicamente correto.
+ANO_MINIMO_TREINO_DPF = int(os.environ.get("AKP_ANO_MINIMO_TREINO", "2020"))
+
+# Região a processar por padrão (sem precisar listar países manualmente).
+# Valores possíveis: america_do_sul | america_central | america_do_norte |
+#                    europa | africa | asia | oceania
+# Vazio/None = processa todos os países detectados no bucket automaticamente.
+REGIAO = os.environ.get("AKP_REGIAO") or None
+
+# Mapeamento geográfico: região → conjunto de códigos Alpha-3 ICAO.
+# Fonte de verdade para a descoberta automática de países por região.
+REGIOES: dict = {
+    "america_do_sul": {
+        "ARG", "BOL", "BRA", "CHL", "COL", "ECU", "GUY", "PER", "PRY", "SUR", "URY", "VEN",
+    },
+    "america_central": {
+        "BLZ", "CRI", "GTM", "HND", "NIC", "PAN", "SLV",
+        "ATG", "BHS", "BRB", "CUB", "DMA", "DOM", "GRD", "HTI", "JAM",
+        "KNA", "LCA", "TTO", "VCT",
+    },
+    "america_do_norte": {
+        "CAN", "MEX", "USA",
+    },
+    "europa": {
+        "ALB", "AND", "AUT", "BEL", "BGR", "BIH", "BLR", "CHE", "CYP", "CZE",
+        "DEU", "DNK", "ESP", "EST", "FIN", "FRA", "GBR", "GRC", "HRV", "HUN",
+        "IRL", "ISL", "ITA", "LIE", "LTU", "LUX", "LVA", "MCO", "MDA", "MKD",
+        "MLT", "MNE", "NLD", "NOR", "POL", "PRT", "RKS", "ROU", "RUS", "SMR",
+        "SRB", "SVK", "SVN", "SWE", "UKR", "VAT",
+    },
+    "africa": {
+        "AGO", "BDI", "BEN", "BFA", "BWA", "CAF", "CIV", "CMR", "COD", "COG",
+        "COM", "CPV", "DJI", "DZA", "EGY", "ERI", "ETH", "GAB", "GHA", "GIN",
+        "GMB", "GNB", "GNQ", "KEN", "LBR", "LBY", "LSO", "MAR", "MDG", "MLI",
+        "MOZ", "MRT", "MUS", "MWI", "NAM", "NER", "NGA", "RWA", "SDN", "SEN",
+        "SLE", "SOM", "SSD", "STP", "SWZ", "SYC", "TCD", "TGO", "TUN", "TZA",
+        "UGA", "ZAF", "ZMB", "ZWE",
+    },
+    "asia": {
+        "AFG", "ARE", "ARM", "AZE", "BGD", "BHR", "BRN", "BTN", "CHN", "GEO",
+        "IDN", "IND", "IRN", "IRQ", "ISR", "JOR", "JPN", "KAZ", "KGZ", "KHM",
+        "KOR", "KWT", "LAO", "LBN", "LKA", "MDV", "MMR", "MNG", "MYS", "NPL",
+        "OMN", "PAK", "PHL", "PRK", "PSE", "QAT", "SAU", "SGP", "SYR", "THA",
+        "TJK", "TKM", "TLS", "TUR", "TWN", "UZB", "VNM", "YEM",
+    },
+    "oceania": {
+        "AUS", "FJI", "MHL", "NZL", "PLW", "PYF", "TUV", "WSM",
+    },
+}
+
+# ─── THREADING ────────────────────────────────────────────────────────────────
+NUM_THREADS_FACTOR = 5  # num_threads = cpu_count * NUM_THREADS_FACTOR
+
+# ─── SUBPROCESS ───────────────────────────────────────────────────────────────
+# Timeout em segundos para o executável ak-security-marks.exe (padrão: 30 min)
+SUBPROCESS_TIMEOUT_S: int = int(os.environ.get("AKP_SUBPROCESS_TIMEOUT_S", 1800))
+
+# ─── CONSULTA PRADO (Conselho da UE) ─────────────────────────────────────────
+# Cache local dos documentos consultados no PRADO (JSON).
+PATH_PRADO_CACHE = Path(os.environ.get("AKP_PRADO_CACHE", PROJECT_DIR / "prado_cache.json"))
+# Se True, o pipeline consulta automaticamente o PRADO ao detectar países novos.
+PRADO_AUTO_ENRIQUECER: bool = os.environ.get("AKP_PRADO_AUTO_ENRIQUECER", "true").lower() == "true"
+
+# Países com cobertura no PRADO: UE + EEA + Schengen + candidatos + parceiros
+# bilaterais confirmados. Países FORA deste conjunto são roteados para EdisonTD.
+PAISES_PRADO: frozenset = frozenset({
+    # Estados-membros da UE (27)
+    "AUT", "BEL", "BGR", "HRV", "CYP", "CZE", "DNK", "EST", "FIN", "FRA",
+    "DEU", "GRC", "HUN", "IRL", "ITA", "LVA", "LTU", "LUX", "MLT", "NLD",
+    "POL", "PRT", "ROU", "SVK", "SVN", "ESP", "SWE",
+    # EEA / Schengen associados
+    "ISL", "LIE", "NOR", "CHE",
+    # Micro-estados europeus
+    "AND", "MCO", "SMR", "VAT",
+    # Parceria oriental / candidatos UE
+    "ALB", "ARM", "AZE", "BIH", "BLR", "GEO", "GBR", "MDA", "MKD", "MNE",
+    "RKS", "SRB", "TUR", "UKR",
+    # Terceiros com acordos bilaterais registrados no PRADO
+    "AUS", "CAN", "EGY", "ISR", "JOR", "JPN", "KOR", "LBN", "MAR", "NZL",
+    "PSE", "TUN", "USA",
+})
+
+# ─── CONSULTA EDISONTD (Polícia Nacional Holandesa) ──────────────────────────
+# Sistema de referência de documentos de viagem para países não cobertos pelo PRADO.
+# Requer credenciais de acesso: https://www.edisontd.nl
+EDISON_USER: str = os.environ.get("AKP_EDISON_USER", "")
+EDISON_PASS: str = os.environ.get("AKP_EDISON_PASS", "")
+PATH_EDISON_CACHE = Path(os.environ.get("AKP_EDISON_CACHE", PROJECT_DIR / "edison_cache.json"))
+# Página de listagem de todos os países no EdisonTD.
+EDISON_COUNTRY_URL: str = "https://www.edisontd.nl/country-browser/"
+# Template de URL para a página de documentos de um país específico.
+# {country_id} é o ID numérico descoberto automaticamente via EDISON_COUNTRY_URL.
+EDISON_DOC_URL: str = "https://www.edisontd.nl/document-type-browser/{country_id}"
+
+# ─── CONSULTA IA WEB (3º nível — fallback quando PRADO/EdisonTD/OCR falham) ──
+# Usado só depois que PRADO, EdisonTD (nível país) ou o OCR do próprio
+# arquivo (nível documento) não conseguem determinar o ano/modelo. Faz uma
+# busca real na web via a Responses API da OpenAI (ferramenta web_search_preview)
+# e sempre retorna as URLs usadas como fonte, pra permitir auditoria manual.
+OPENAI_API_KEY: str = os.environ.get("AKP_OPENAI_API_KEY", "")
+OPENAI_WEB_SEARCH_MODEL: str = os.environ.get("AKP_OPENAI_WEB_SEARCH_MODEL", "gpt-4o")
+# true = tenta a busca web automaticamente quando as fontes oficiais falham.
+# false = desativa (ex: sem AKP_OPENAI_API_KEY configurada ainda).
+IA_WEB_FALLBACK_ATIVO: bool = os.environ.get("AKP_IA_WEB_FALLBACK", "true").lower() == "true"
+PATH_IA_WEB_CACHE = Path(os.environ.get("AKP_IA_WEB_CACHE", PROJECT_DIR / "ia_web_cache.json"))
+# Cache separado pro nível DOCUMENTO (país/tipo/subtipo → ano), usado por
+# `consultar_ano_documento_ia`. Chave diferente do cache de nível país acima
+# (que usa só alpha3), por isso fica em outro arquivo.
+PATH_IA_WEB_CACHE_DOC = Path(
+    os.environ.get("AKP_IA_WEB_CACHE_DOC", PROJECT_DIR / "ia_web_cache_documento.json")
+)
+
+# ─── VALIDAÇÃO DE IMAGENS UV ──────────────────────────────────────────────────
+UV_RESIZE_SHAPE = (2560, 1772)
+
+# ─── GIMP (rascunho de PSD de anotação) ──────────────────────────────────────
+# Caminho do executável gimp-console usado para montar os PSDs de rascunho
+# (BASE + UV + IR + camada de marcas d'água pré-gerada via OpenCV) em modo batch.
+GIMP_EXE = Path(os.environ.get(
+    "AKP_GIMP_EXE", r"C:\Program Files\GIMP 3\bin\gimp-console-3.2.exe",
+))
+# Pasta onde os PSDs de rascunho ficam disponíveis para o dev finalizar no GIMP.
+ANOTACAO_DIR = Path(os.environ.get("AKP_ANOTACAO_DIR", PROJECT_DIR / "para_anotar"))
+# Subpasta onde o dev move manualmente o PSD depois de "dar a polida" final no
+# GIMP — o watcher (`_watch_anotacoes_concluidas`) varre essa pasta e anexa
+# cada PSD encontrado ao card correspondente no Jira.
+ANOTACAO_CONCLUIDO_DIR = ANOTACAO_DIR / "concluido"
+# Subpasta para onde o watcher move o PSD após anexar com sucesso no Jira.
+ANOTACAO_ENVIADO_DIR = ANOTACAO_DIR / "enviado"
+# Sidecars JSON {stem}.json = {"issue_key": ...} gravados por
+# `/anotacao/registrar-mapa` — ligam o rascunho PSD ao card do Jira criado
+# em paralelo (o issue_key só existe depois que `Cria Issue Jira` retorna).
+ANOTACAO_MAPA_DIR = ANOTACAO_DIR / ".mapa"
+# Intervalo (segundos) entre varreduras de ANOTACAO_CONCLUIDO_DIR pelo watcher.
+ANOTACAO_WATCH_INTERVAL = int(os.environ.get("AKP_ANOTACAO_WATCH_INTERVAL", "60"))
+
+def garantir_diretorios() -> None:
+    """Cria todos os diretórios necessários se não existirem."""
+    # Cria apenas os diretórios locais do projeto; IMGS_UV_DIR pode apontar
+    # para um projeto externo (dpf-database-generator) que já existe.
+    for d in [
+        PROJECT_DIR,
+        DOWNLOADS_DIR,
+        REPORTS_DIR,
+        LISTS_DIR,
+        ANOTACAO_DIR,
+        ANOTACAO_CONCLUIDO_DIR,
+        ANOTACAO_ENVIADO_DIR,
+        ANOTACAO_MAPA_DIR,
+    ]:
+        d.mkdir(parents=True, exist_ok=True)
+
+    # Copia o CSV semente do repositório para o diretório de runtime caso não
+    # exista. Permite versionar o arquivo no git e distribuí-lo sem
+    # configuração manual.
+    #
+    # Precisa ficar aqui, e não em `verificar_espaco_disco()`: lá o bloco
+    # estava depois de um `return`, ou seja, nunca rodava — o CSV semente
+    # jamais era copiado e `PATH_PAISES_PLANILHA` só existia se o dev tivesse
+    # criado o arquivo na mão. Além disso, esta função é chamada no início do
+    # flow (e depende de LISTS_DIR, criado no laço acima), que é exatamente
+    # quando o arquivo precisa estar no lugar.
+    _seed_csv = Path(__file__).parent.parent / "lists" / "paises_planilha.csv"
+    if not PATH_PAISES_PLANILHA.exists() and _seed_csv.is_file():
+        import shutil
+
+        PATH_PAISES_PLANILHA.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_seed_csv, PATH_PAISES_PLANILHA)
+
+
+# ─── ESPAÇO EM DISCO ──────────────────────────────────────────────────────────
+# Limites (GB) para o aviso/abortagem por espaço em disco antes de baixar
+# artefatos do OCI — evita que o pipeline continue baixando/gravando até
+# travar a máquina (visto acontecer: disco quase cheio + downloads pesados
+# = SO instável / tela preta).
+DISCO_MINIMO_GB_ABORTAR = float(os.environ.get("AKP_DISCO_MINIMO_GB_ABORTAR", "5"))
+DISCO_MINIMO_GB_AVISAR  = float(os.environ.get("AKP_DISCO_MINIMO_GB_AVISAR", "20"))
+
+# Dias de retenção de ZIPs baixados em DOWNLOADS_DIR antes de serem elegíveis
+# para limpeza automática (ver `oci_tasks.limpar_downloads_antigos`). Só ZIPs
+# já validados ficam ali (inválidos são removidos na hora por `validar_zips`)
+# — o prazo existe pra dar tempo do dev gerar/curar o rascunho de anotação
+# (`_buscar_canal_em_downloads` em pipeline/api/server.py lê o ZIP bruto
+# quando o documento ainda não foi curado em marcas_selecionadas_*_ano)
+# antes do arquivo bruto ser descartado.
+DOWNLOADS_RETENCAO_DIAS = int(os.environ.get("AKP_DOWNLOADS_RETENCAO_DIAS", "7"))
+
+# Distância de Hamming máxima (em bits, de 0 a 64) entre dois hashes
+# perceptuais (average hash 8x8) para considerar duas imagens UV como o
+# "mesmo modelo físico". Usado por `identificar_documentos_novos_vs_db` para
+# (a) agrupar ZIPs baixados repetidamente do mesmo passaporte (códigos de
+# erro diferentes, mesma imagem) e (b) comparar contra os modelos já curados
+# em IMGS_UV_DIR — substitui a comparação por nome de arquivo, que nunca
+# funcionou (nome do ZIP bruto usa código de erro ICAO, sem relação com o
+# índice de subtipo dos arquivos curados). Quanto menor, mais rigoroso
+# (mais fácil considerar "diferente" e gerar falso positivo de "novo");
+# quanto maior, mais tolerante (mais fácil ignorar um modelo real novo).
+HASH_SIMILARIDADE_LIMIAR = int(os.environ.get("AKP_HASH_SIMILARIDADE_LIMIAR", "10"))
+
+
+def verificar_espaco_disco(caminho: "Path | None" = None) -> float:
+    """
+    Verifica o espaço livre (GB) no disco onde `caminho` (padrão: PROJECT_DIR)
+    está montado. Levanta `RuntimeError` se estiver abaixo de
+    `DISCO_MINIMO_GB_ABORTAR` — evita iniciar/continuar downloads pesados
+    quando o disco já está criticamente cheio (risco de travar o SO).
+    Retorna o espaço livre em GB (só loga aviso se estiver abaixo de
+    `DISCO_MINIMO_GB_AVISAR`, mas não abaixo do limite crítico).
+    """
+    import shutil as _shutil
+
+    alvo = Path(caminho) if caminho else PROJECT_DIR
+    alvo.mkdir(parents=True, exist_ok=True)
+    livre_gb = _shutil.disk_usage(alvo).free / (1024 ** 3)
+
+    if livre_gb < DISCO_MINIMO_GB_ABORTAR:
+        raise RuntimeError(
+            f"Espaço em disco crítico: {livre_gb:.1f} GB livres em '{alvo}' "
+            f"(mínimo exigido: {DISCO_MINIMO_GB_ABORTAR} GB). Pipeline abortado "
+            f"para não arriscar travar a máquina. Libere espaço e tente de novo, "
+            f"ou ajuste AKP_DISCO_MINIMO_GB_ABORTAR se tiver certeza do que faz."
+        )
+
+    return livre_gb

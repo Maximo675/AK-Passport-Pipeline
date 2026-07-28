@@ -1,0 +1,90 @@
+# ─── AK Passport Pipeline — Docker Compose (Produção) ────────────────────────
+#
+# Deploy no mesmo servidor que já roda o n8n.
+#
+# Uso:
+#   1. Copie .env.example → .env e preencha todos os valores
+#   2. docker compose up -d --build
+#
+# A API ficará acessível internamente como http://ak-passport-api:8000
+# Configure as credenciais de HTTP no n8n apontando para essa URL.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  ak-passport-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ak-passport-api
+    restart: unless-stopped
+    # Limite de recursos — evita que o processamento pesado de imagens
+    # (gimp-headless + OpenCV na geração de PSD) sufoque o resto do host,
+    # incluindo o n8n quando ele roda na mesma máquina. Ajuste via .env
+    # conforme o hardware disponível.
+    mem_limit: "${AKP_API_MEM_LIMIT:-4g}"
+    mem_reservation: "${AKP_API_MEM_RESERVATION:-1g}"
+    cpus: "${AKP_API_CPU_LIMIT:-2.0}"
+    ports:
+      # Expõe na porta 8000 do host para acesso externo opcional (admin/debug)
+      # Remova ou restrinja com "127.0.0.1:8000:8000" se preferir apenas interno
+      - "8000:8000"
+    volumes:
+      # Banco de dados do filtro (akpassfilter)
+      - ${AKP_FILTER_DB_DIR}:/data/filter:ro
+      # Banco de dados do gerador (dpf-database-generator)
+      - ${AKP_GENERATOR_DB_DIR}:/data/generator:ro
+      # Imagens marcas_selecionadas_uv_ano
+      - ${AKP_MARCAS_UV_HOST_DIR}:/data/marcas_uv:ro
+      # Downloads, relatórios e a pasta "para_anotar" (leitura/escrita).
+      # AKP_DATA_DIR deve apontar para um caminho no SERVIDOR (não mais no
+      # perfil pessoal de um dev) — ex.: /opt/ak-passport/data/pipeline.
+      # Dentro dela o pipeline cria automaticamente para_anotar/,
+      # para_anotar/concluido/, para_anotar/enviado/ etc. Compartilhe esse
+      # caminho do host (ex. via pasta de rede/SMB montada no servidor) com
+      # quem for fazer a anotação manual no GIMP.
+      - ${AKP_DATA_DIR}:/data/pipeline
+      # Chave privada OCI (somente leitura)
+      - ${OCI_KEY_HOST_FILE}:/secrets/devops-keys.pem:ro
+    environment:
+      # ── OCI ─────────────────────────────────────────────────────────────────
+      OCI_USER:        ${OCI_USER}
+      OCI_FINGERPRINT: ${OCI_FINGERPRINT}
+      OCI_TENANCY:     ${OCI_TENANCY}
+      OCI_REGION:      ${OCI_REGION:-sa-saopaulo-1}
+      OCI_NAMESPACE:   ${OCI_NAMESPACE:-grddgaivgfyk}
+      OCI_BUCKET:      ${OCI_BUCKET:-akpassbucket}
+      OCI_KEY_FILE:    /secrets/devops-keys.pem
+      OCI_PASSPHRASE:  ${OCI_PASSPHRASE:-}
+      # ── Caminhos internos (fixos dentro do container) ────────────────────────
+      AKP_FILTER_DB:       /data/filter/passports.db
+      AKP_GENERATOR_DB:    /data/generator/passports.db
+      AKP_MARCAS_UV_DIR:   /data/marcas_uv
+      AKP_PROJECT_DIR:     /data/pipeline
+      # gimp-headless é um wrapper (criado no Dockerfile) que roda o "gimp" do
+      # Debian dentro de um Xvfb — GIMP 3 exige display mesmo em modo batch.
+      AKP_GIMP_EXE:        gimp-headless
+      # ── Jira ────────────────────────────────────────────────────────────────
+      AKP_JIRA_DOMAIN:  ${AKP_JIRA_DOMAIN}
+      AKP_JIRA_EMAIL:   ${AKP_JIRA_EMAIL}
+      AKP_JIRA_TOKEN:   ${AKP_JIRA_TOKEN}
+      AKP_JIRA_PROJECT: ${AKP_JIRA_PROJECT:-TP}
+      # ── Autenticação da API (header X-API-Key) ───────────────────────────────
+      AKP_API_KEY:      ${AKP_API_KEY}
+      # ── IA WEB (3º nível — fallback quando PRADO/EdisonTD/OCR não acham o ano) ─
+      AKP_OPENAI_API_KEY:          ${AKP_OPENAI_API_KEY:-}
+      AKP_OPENAI_WEB_SEARCH_MODEL: ${AKP_OPENAI_WEB_SEARCH_MODEL:-gpt-4o}
+      AKP_IA_WEB_FALLBACK:         ${AKP_IA_WEB_FALLBACK:-true}
+      # ── EdisonTD (fonte nível país p/ documentos fora do PRADO) ───────────────
+      AKP_EDISON_USER: ${AKP_EDISON_USER:-}
+      AKP_EDISON_PASS: ${AKP_EDISON_PASS:-}
+    networks:
+      - ak-passport-net
+      # Se o n8n já estiver em uma rede Docker existente, adicione-a aqui:
+      # - n8n_default   (verifique com: docker network ls)
+
+networks:
+  ak-passport-net:
+    name: ak-passport-net
+    # Para conectar ao n8n existente, substitua por:
+    # external: true
+    # name: <nome_da_rede_do_n8n>

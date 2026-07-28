@@ -1,0 +1,652 @@
+[
+  {
+    "cod": "ARG",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": true,
+    "ano": "2026",
+    "confianca": "alta",
+    "justificativa": "A versão revisada do passaporte argentino, com página de dados em policarbonato e 34 páginas, começou a ser emitida em fevereiro de 2026, conforme a disposição 54/2026.",
+    "citacoes": []
+  },
+  {
+    "cod": "AZE",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2024",
+    "confianca": "alta",
+    "justificativa": "De acordo com o PRADO, o passaporte ordinário do Azerbaijão (AZE-AO-03001) foi emitido pela primeira vez em 01/07/2024.",
+    "citacoes": []
+  },
+  {
+    "cod": "BHS",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "BHS",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "BHS",
+    "tipo": "P",
+    "subtipo": "4",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "BHS",
+    "tipo": "P",
+    "subtipo": "5",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "BHS",
+    "tipo": "P",
+    "subtipo": "6",
+    "encontrado": true,
+    "ano": "2016",
+    "confianca": "alta",
+    "justificativa": "O passaporte atual das Bahamas foi emitido pela primeira vez em 6 de dezembro de 2016.",
+    "citacoes": []
+  },
+  {
+    "cod": "BLZ",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2022",
+    "confianca": "alta",
+    "justificativa": "O passaporte eletrônico de Belize foi introduzido em 24 de outubro de 2022, conforme relatado por fontes confiáveis.",
+    "citacoes": []
+  },
+  {
+    "cod": "BOL",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "CHL",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2024",
+    "confianca": "alta",
+    "justificativa": "O passaporte chileno com código ICAO 'P' e subtipo '1' refere-se ao passaporte comum. De acordo com fontes confiáveis, o Chile introduziu um novo design para o passaporte comum em 16 de dezembro de 2024.",
+    "citacoes": []
+  },
+  {
+    "cod": "CHN",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": true,
+    "ano": "2012",
+    "confianca": "alta",
+    "justificativa": "O artigo 'The Chinese e-Passport project' publicado em 1º de fevereiro de 2013 indica que a China iniciou a emissão de passaportes eletrônicos em 2012.",
+    "citacoes": []
+  },
+  {
+    "cod": "COG",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2014",
+    "confianca": "alta",
+    "justificativa": "O PRADO indica que o passaporte comum da República do Congo (COG-AO-02001) foi emitido pela primeira vez em 01/01/2014.",
+    "citacoes": []
+  },
+  {
+    "cod": "CRI",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2022",
+    "confianca": "alta",
+    "justificativa": "O passaporte biométrico 'Bicentennial' da Costa Rica foi lançado em 7 de março de 2022, conforme relatado pela Keesing Platform.",
+    "citacoes": []
+  },
+  {
+    "cod": "CUB",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "DOM",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2015",
+    "confianca": "alta",
+    "justificativa": "O PRADO indica que o passaporte DOM-AO-02001 foi emitido pela primeira vez em 01/08/2015.",
+    "citacoes": []
+  },
+  {
+    "cod": "ECU",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2013",
+    "confianca": "alta",
+    "justificativa": "O novo formato de passaporte equatoriano de leitura mecânica, que cumpre com as normas da OACI, foi introduzido em 7 de maio de 2013.",
+    "citacoes": []
+  },
+  {
+    "cod": "EGY",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "ESP",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2006",
+    "confianca": "alta",
+    "justificativa": "O passaporte espanhol de tipo 'P' (ordinário) foi introduzido em 14 de agosto de 2006, conforme informações do PRADO.",
+    "citacoes": []
+  },
+  {
+    "cod": "GAB",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "GAB",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "GMB",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "GNB",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "GNQ",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "GTM",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "GUY",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2025",
+    "confianca": "alta",
+    "justificativa": "O passaporte eletrônico de 10 anos da Guiana foi lançado em 10 de fevereiro de 2025, conforme comunicado oficial do Departamento de Informação Pública da Guiana.",
+    "citacoes": []
+  },
+  {
+    "cod": "HND",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "1998",
+    "confianca": "alta",
+    "justificativa": "O documento HND-AO-01001, correspondente ao passaporte ordinário de Honduras, foi emitido pela primeira vez em 1º de janeiro de 1998, conforme registrado no PRADO.",
+    "citacoes": []
+  },
+  {
+    "cod": "IDN",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2024",
+    "confianca": "alta",
+    "justificativa": "A Indonésia implementou a emissão de passaportes eletrônicos (e-paspor) em 13 escritórios de imigração a partir de 1º de dezembro de 2024.",
+    "citacoes": []
+  },
+  {
+    "cod": "IND",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "JAM",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2023",
+    "confianca": "alta",
+    "justificativa": "O passaporte eletrônico da Jamaica foi introduzido em 31 de março de 2023, conforme anunciado pela Passport, Immigration and Citizenship Agency (PICA).",
+    "citacoes": []
+  },
+  {
+    "cod": "KEN",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": true,
+    "ano": "2015",
+    "confianca": "alta",
+    "justificativa": "O PRADO indica que o passaporte queniano de código KEN-AO-03001 foi emitido pela primeira vez em 01/07/2015.",
+    "citacoes": []
+  },
+  {
+    "cod": "KNA",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2010",
+    "confianca": "alta",
+    "justificativa": "O PRADO indica que o passaporte comum de São Cristóvão e Neves (KNA-AO-01001) foi emitido pela primeira vez em 11/11/2010.",
+    "citacoes": []
+  },
+  {
+    "cod": "KOR",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "LAO",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "LBY",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "LKA",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2015",
+    "confianca": "alta",
+    "justificativa": "O Sri Lanka começou a emitir passaportes biométricos em 10 de agosto de 2015, conforme fontes oficiais.",
+    "citacoes": []
+  },
+  {
+    "cod": "MEX",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "MMR",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "MNG",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "MUS",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "MWI",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2010",
+    "confianca": "alta",
+    "justificativa": "O Departamento de Imigração e Serviços de Cidadania do Malawi lançou o sistema atual de emissão de passaportes em 22 de fevereiro de 2010.",
+    "citacoes": []
+  },
+  {
+    "cod": "MWI",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2010",
+    "confianca": "alta",
+    "justificativa": "O Departamento de Imigração e Serviços de Cidadania do Malawi lançou o sistema atual de emissão de passaportes em 22 de fevereiro de 2010.",
+    "citacoes": []
+  },
+  {
+    "cod": "NER",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "NIC",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "PER",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2016",
+    "confianca": "alta",
+    "justificativa": "O passaporte eletrônico substituiu o passaporte mecanizado em 7 de julho de 2016",
+    "citacoes": []
+  },
+  {
+    "cod": "PRY",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "PRY",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": true,
+    "ano": "2016",
+    "confianca": "alta",
+    "justificativa": "O Ministério das Relações Exteriores do Paraguai implementou a emissão de passaportes eletrônicos em 2016, conforme notícia oficial de 21 de junho de 2016.",
+    "citacoes": []
+  },
+  {
+    "cod": "RUS",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "RUS",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "RUS",
+    "tipo": "P",
+    "subtipo": "3",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "SDN",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "SGP",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2017",
+    "confianca": "alta",
+    "justificativa": "O PRADO indica que o passaporte de Singapura, tipo P, subtipo 2, foi emitido pela primeira vez em 30/10/2017.",
+    "citacoes": []
+  },
+  {
+    "cod": "SLE",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2004",
+    "confianca": "alta",
+    "justificativa": "De acordo com o PRADO, o passaporte ordinário de Serra Leoa (SLE-AO-01001) foi emitido pela primeira vez em 07/07/2004.",
+    "citacoes": []
+  },
+  {
+    "cod": "SLV",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "STP",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "TCD",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "TCD",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "TGO",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "TLS",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2016",
+    "confianca": "alta",
+    "justificativa": "O Decreto-Lei N.º 52/2016, de 28 de dezembro, aprovou o novo regime jurídico dos passaportes eletrônicos de Timor-Leste.",
+    "citacoes": []
+  },
+  {
+    "cod": "TTO",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "TTO",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "TUR",
+    "tipo": "P",
+    "subtipo": "4",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "UKR",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": true,
+    "ano": "2007",
+    "confianca": "alta",
+    "justificativa": "O PRADO indica que o passaporte comum da Ucrânia (UKR-AO-02001) foi emitido pela primeira vez em 01/01/2007.",
+    "citacoes": []
+  },
+  {
+    "cod": "VEN",
+    "tipo": "P",
+    "subtipo": "2",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  },
+  {
+    "cod": "WSM",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": true,
+    "ano": "2003",
+    "confianca": "alta",
+    "justificativa": "O governo de Samoa começou a emitir passaportes com um novo design mais seguro em 1º de julho de 2003, conforme informações do Departamento de Estado dos EUA.",
+    "citacoes": []
+  },
+  {
+    "cod": "YEM",
+    "tipo": "P",
+    "subtipo": "1",
+    "encontrado": false,
+    "ano": null,
+    "confianca": null,
+    "justificativa": null,
+    "citacoes": []
+  }
+]

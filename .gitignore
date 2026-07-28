@@ -1,0 +1,57 @@
+# ─── Segredos / variáveis de ambiente ────────────────────────────────────────
+# .env.example é o único template que deve ficar versionado.
+.env
+.env.*
+!.env.example
+
+# env_windows.bat / env_linux.sh são templates, mas se você preencher valores
+# reais neles (em vez de copiar para .env.bat/.env.sh), NÃO comite o arquivo
+# preenchido. Prefira copiar para os nomes abaixo, que já ficam ignorados:
+env/.env.bat
+env/.env.sh
+env/*.local.bat
+env/*.local.sh
+
+# Chaves e certificados
+*.pem
+*.key
+*.p12
+
+# ─── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Ambientes virtuais
+.venv/
+venv/
+env/venv/
+
+# ─── Node / dashboard-ui ──────────────────────────────────────────────────────
+dashboard-ui/node_modules/
+dashboard-ui/dist/
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# ─── Dados / artefatos gerados em runtime ─────────────────────────────────────
+# (por padrão ficam fora do repo em %USERPROFILE%\akpassfilter, mas cobrindo
+# o caso de alguém apontar AKP_PROJECT_DIR/AKP_*_DIR para dentro do repo)
+*.db
+*.sqlite
+*.sqlite3
+*_cache.json
+downloads/
+reports/
+
+# ─── IDE / SO ─────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.log

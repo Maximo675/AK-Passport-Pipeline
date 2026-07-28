@@ -1,0 +1,42 @@
+# AK Passport Pipeline — dependências Python
+# Instalar com: pip install -r requirements.txt
+
+# OCI SDK
+oci>=2.120.0
+
+# Orquestração
+prefect>=2.20.0
+
+# Dashboard QA
+streamlit>=1.35.0
+
+# Manipulação de dados
+pandas>=2.0.0
+numpy>=1.24.0
+
+# Processamento de imagens
+opencv-python>=4.9.0.80
+Pillow>=10.0.0
+matplotlib>=3.7.0
+
+# API Server (N8N integration)
+fastapi>=0.110.0
+uvicorn>=0.27.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+
+# Web / Scraping
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+# Playwright: necessário para consulta automática ao PRADO (site com proteção JS).
+# Após instalar, execute também: playwright install chromium
+playwright>=1.44.0
+pycountry>=22.3.5
+
+# Testes (dev only — não faz parte da imagem de produção da API)
+pytest>=8.0.0
+
+# API HTTP (para integração com n8n e outros sistemas externos)
+fastapi>=0.111.0
+uvicorn>=0.29.0
