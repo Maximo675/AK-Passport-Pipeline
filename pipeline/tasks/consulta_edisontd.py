@@ -56,7 +56,7 @@ def _alpha3_to_name(alpha3: str) -> Optional[str]:
     """Tenta converter alpha3 ISO 3166-1 para nome em inglês do país."""
     try:
         import pycountry
-        country = pycountry.countries.get(alpha3=alpha3)
+        country = pycountry.countries.get(alpha_3=alpha3)
         return country.name if country else None
     except ImportError:
         return None

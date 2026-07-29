@@ -66,11 +66,32 @@ def test_prado_home_acessivel():
             browser.close()
 
 
+@pytest.mark.xfail(
+    reason=(
+        "Bot-check do PRADO (GSC Managed Website) bloqueia consistentemente "
+        "navegação automatizada — confirmado ao vivo (2026-07) que NENHUMA "
+        "combinação testada resolve o desafio: Chromium headless, Chromium "
+        "com janela visível + stealth patches, nem Chrome real (channel="
+        "'chrome') com janela visível. Só passa num Chrome comum controlado "
+        "manualmente/por extensão (não Playwright). Provavelmente detecção "
+        "do próprio CDP (Chrome DevTools Protocol) que o Playwright usa por "
+        "baixo dos panos, não só headless ou build do navegador. Mantido "
+        "como xfail (não strict) em vez de removido: se um dia passar a "
+        "passar, o pytest avisa (XPASS) e vale investigar o que mudou. Isso "
+        "NÃO é um problema de produção — o pipeline já cai pro cache/"
+        "fallback IA-web quando o PRADO não responde (ver "
+        "consultar_pais_prado), e o Playwright é deliberadamente removido da "
+        "imagem Docker de produção."
+    ),
+    strict=False,
+)
 def test_prado_scraper_encontra_documentos_do_canario():
     """
     Exercita o scraper real (_scrape_prado). Se vier None ou vazio, é sinal
     de que o PRADO está fora do ar OU de que os 5 seletores em
-    consulta_documentos.py pararam de bater com o HTML atual do site.
+    consulta_documentos.py pararam de bater com o HTML atual do site — OU
+    (cenário mais provável hoje, ver xfail acima) do bot-check do PRADO
+    bloqueando a navegação automatizada.
     """
     documentos = _scrape_prado(CANARIO)
 

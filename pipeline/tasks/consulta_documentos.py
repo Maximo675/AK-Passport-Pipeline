@@ -33,7 +33,17 @@ from typing import Any, Dict, List, Optional
 
 from prefect import get_run_logger, task
 
-from pipeline.config import PATH_PRADO_CACHE
+from pipeline.config import PATH_PRADO_CACHE, PRADO_HEADLESS
+
+# Argumentos de lançamento e init-script que reduzem (não eliminam) os sinais
+# mais óbvios de automação que bot-checks costumam checar (navigator.webdriver,
+# flag de "controlado por automação"). Não resolve o problema de fundo do
+# WebGL/SwiftShader em ambientes sem GPU real — ver comentário em
+# PRADO_HEADLESS (pipeline/config.py) — mas é best-effort barato de manter.
+_STEALTH_ARGS = ["--disable-blink-features=AutomationControlled"]
+_STEALTH_INIT_SCRIPT = (
+    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+)
 
 _log = logging.getLogger(__name__)
 
@@ -87,6 +97,38 @@ def _playwright_disponivel() -> bool:
         return False
 
 
+def _launch_browser(pw, headless: bool):
+    """
+    Lança o navegador pro PRADO.
+
+    Confirmado ao vivo (2026-07): o bot-check do PRADO (GSC Managed Website)
+    trava em loop infinito de "verificando se você é humano" mesmo com
+    Chromium NÃO-headless (janela visível) + stealth patches — ou seja, não
+    é (só) detecção de headless. A diferença real observada é que um Chrome
+    de verdade (build oficial da Google, mesmo controlado por automação via
+    extensão) passa em ~5s, enquanto o Chromium open-source que o Playwright
+    baixa por padrão (`playwright install chromium`) nunca passa. Bot-checks
+    corporativos costumam distinguir os dois via client hints
+    (`navigator.userAgentData.brands` não inclui "Google Chrome" no
+    Chromium puro) e outros sinais de build.
+
+    Por isso tentamos `channel="chrome"` primeiro (usa o Chrome de verdade
+    já instalado na máquina, se houver — pode exigir rodar uma vez
+    `playwright install chrome`). Se não estiver disponível, cai pro
+    Chromium padrão como antes (mesmo sabendo que pode não passar no PRADO).
+    """
+    try:
+        return pw.chromium.launch(headless=headless, channel="chrome", args=_STEALTH_ARGS)
+    except Exception as exc:
+        _log.warning(
+            "[PRADO] Chrome (channel='chrome') indisponível (%s) — usando "
+            "Chromium padrão do Playwright. Se o bot-check continuar "
+            "travando, rode: playwright install chrome",
+            exc,
+        )
+        return pw.chromium.launch(headless=headless, args=_STEALTH_ARGS)
+
+
 def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
     """
     Usa Playwright para extrair a lista de documentos de um país no PRADO.
@@ -127,7 +169,7 @@ def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
     try:
         if _dono_do_navegador:
             _pw = sync_playwright().start()
-            _browser = _pw.chromium.launch(headless=True)
+            _browser = _launch_browser(_pw, headless=PRADO_HEADLESS)
             ctx = _browser.new_context(
                 user_agent=(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -136,18 +178,44 @@ def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
                 ),
                 locale="pt-BR",
             )
+            ctx.add_init_script(_STEALTH_INIT_SCRIPT)
             page = ctx.new_page()
 
-        # ── Passo 1: home do PRADO (passa o bot-check JS do Cloudflare) ──
-        # Idempotente: se o cookie de sessão já foi obtido antes nesse mesmo
-        # contexto (lote reaproveitando página), essa navegação é rápida e
-        # não dispara o desafio de novo.
+        # ── Passo 1: home do PRADO (passa o bot-check JS do Cloudflare/GSC) ──
+        # Confirmado ao vivo (2026-07): TODA navegação nova pro domínio (não
+        # só a home) passa primeiro por uma página interina "Checking your
+        # browser before accessing a GSC Managed Website", que se auto-
+        # redireciona pro conteúdo real via JS depois de alguns segundos.
+        # "networkidle" nunca resolve aqui (scripts de analytics/tracking
+        # batendo em loop de fundo). "load" sozinho resolve rápido demais:
+        # o evento `load` dispara pra essa página INTERINA, antes do
+        # redirect — então `page.goto` retorna com o HTML do desafio, sem
+        # nenhum documento pra extrair (foi exatamente o bug observado:
+        # 0 documentos extraídos, sem erro nem timeout). Por isso, depois do
+        # `load`, esperamos explicitamente o texto do desafio desaparecer.
+        # Repetido tanto na home quanto na página do país porque, numa
+        # sessão/contexto novo, o desafio pode aparecer nas duas.
+        def _esperar_bot_check(timeout_ms: int = 15_000) -> None:
+            try:
+                page.wait_for_function(
+                    "() => !document.body || "
+                    "!document.body.innerText.includes('Checking your browser')",
+                    timeout=timeout_ms,
+                )
+            except PWTimeout:
+                _log.warning(
+                    "[PRADO] Bot-check (GSC) não confirmou resolução em %ds — "
+                    "seguindo mesmo assim.",
+                    timeout_ms // 1000,
+                )
+
         try:
             page.goto(
                 f"{PRADO_BASE}/prado-start-page.html",
-                wait_until="networkidle",
-                timeout=8_000,
+                wait_until="domcontentloaded",
+                timeout=20_000,
             )
+            _esperar_bot_check()
         except PWTimeout:
             _log.warning("[PRADO] Timeout na home. Tentando continuar...")
 
@@ -161,7 +229,8 @@ def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
         # retornava None/vazio, mesmo com Playwright funcionando.
         country_url = f"{PRADO_BASE}/prado-documents/{alpha3}/all/docs-all.html"
         try:
-            resp = page.goto(country_url, wait_until="networkidle", timeout=8_000)
+            resp = page.goto(country_url, wait_until="domcontentloaded", timeout=20_000)
+            _esperar_bot_check()
         except PWTimeout:
             _log.warning("[PRADO] Timeout ao carregar país '%s'.", alpha3)
             return None
@@ -381,7 +450,7 @@ def enriquecer_paises_novos(
         from playwright.sync_api import sync_playwright
 
         pw = sync_playwright().start()
-        browser = pw.chromium.launch(headless=True)
+        browser = _launch_browser(pw, headless=PRADO_HEADLESS)
         ctx = browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -390,6 +459,7 @@ def enriquecer_paises_novos(
             ),
             locale="pt-BR",
         )
+        ctx.add_init_script(_STEALTH_INIT_SCRIPT)
 
     try:
         for i, alpha3 in enumerate(paises_novos, 1):

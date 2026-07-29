@@ -196,6 +196,17 @@ SUBPROCESS_TIMEOUT_S: int = int(os.environ.get("AKP_SUBPROCESS_TIMEOUT_S", 1800)
 PATH_PRADO_CACHE = Path(os.environ.get("AKP_PRADO_CACHE", PROJECT_DIR / "prado_cache.json"))
 # Se True, o pipeline consulta automaticamente o PRADO ao detectar países novos.
 PRADO_AUTO_ENRIQUECER: bool = os.environ.get("AKP_PRADO_AUTO_ENRIQUECER", "true").lower() == "true"
+# Se False, abre o navegador com janela visível (headless=False) em vez de
+# headless. TESTADO AO VIVO (2026-07) e NÃO resolveu o bot-check do PRADO:
+# nem headless=False, nem Chrome real (channel="chrome", ver
+# consulta_documentos._launch_browser) passam do desafio "Checking your
+# browser" — só um Chrome comum controlado manualmente/por extensão (não
+# Playwright) resolve. Ou seja, o bloqueio parece ser contra o próprio CDP
+# (Chrome DevTools Protocol) usado por trás do Playwright, não headless nem
+# a build do navegador. Mantido como toggle porque é barato e pode ajudar em
+# combinação com outras técnicas no futuro, mas não é a solução sozinho — ver
+# xfail em tests/test_prado_edisontd_smoke.py para o registro completo.
+PRADO_HEADLESS: bool = os.environ.get("AKP_PRADO_HEADLESS", "true").lower() == "true"
 
 # Países com cobertura no PRADO: UE + EEA + Schengen + candidatos + parceiros
 # bilaterais confirmados. Países FORA deste conjunto são roteados para EdisonTD.
