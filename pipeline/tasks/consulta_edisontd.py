@@ -91,48 +91,53 @@ def _playwright_disponivel() -> bool:
 
 def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
     """
-    Navega pelo country-browser já carregado e retorna a URL do
+    Lê o <select> de países do country-browser e retorna a URL de
     document-type-browser correspondente ao país alpha3.
 
-    Estratégias (em ordem):
-      1. Procura alpha3 no texto de links para document-type-browser.
-      2. Procura o nome em inglês do país (via pycountry) no texto dos links.
-      3. Loga o que encontrou para diagnóstico.
+    Confirmado navegando o site de verdade (2026-07): o EdisonTD lista os
+    países num único <select> (não em links soltos) — cada <option> tem o
+    nome do país em inglês como texto visível e o caminho relativo (ex:
+    "/document-type-browser/403" para o Brasil) como atributo `value`.
+
+    Casamento por nome via pycountry (alpha3 → nome em inglês), com
+    fallback pra correspondência parcial — nomes oficiais às vezes
+    divergem entre pycountry e o EdisonTD (ex: "Congo, Democratic
+    Republic" no site vs. nome ISO mais formal do pycountry).
     """
-    import re as _re
+    options = page.query_selector_all("select option")
 
-    links = page.query_selector_all("a[href*='document-type-browser']")
-    alpha3_up = alpha3.upper()
+    candidatos: List[tuple] = []
+    for opt in options:
+        valor = (opt.get_attribute("value") or "").strip()
+        texto = (opt.inner_text() or "").strip()
+        if valor and texto and texto.lower() not in ("--select--", "select"):
+            candidatos.append((texto, valor))
 
-    # Estratégia 1 — alpha3 visível no texto do link
-    for link in links:
-        text = (link.inner_text() or "").strip().upper()
-        href = link.get_attribute("href") or ""
-        if alpha3_up in text:
-            full = f"{EDISON_BASE}{href}" if href.startswith("/") else href
-            _log.debug("[EDISON] %s — link encontrado via alpha3: %s", alpha3, full)
-            return full
+    if not candidatos:
+        _log.debug("[EDISON] %s — nenhuma opção de país encontrada no <select>.", alpha3)
+        return None
 
-    # Estratégia 2 — nome do país em inglês
     name = _alpha3_to_name(alpha3)
     if name:
         name_up = name.upper()
-        for link in links:
-            text = (link.inner_text() or "").strip().upper()
-            href = link.get_attribute("href") or ""
-            if name_up in text:
-                full = f"{EDISON_BASE}{href}" if href.startswith("/") else href
-                _log.debug("[EDISON] %s — link encontrado via nome '%s': %s", alpha3, name, full)
+
+        # 1) match exato
+        for texto, valor in candidatos:
+            if texto.upper() == name_up:
+                full = f"{EDISON_BASE}{valor}" if valor.startswith("/") else valor
+                _log.debug("[EDISON] %s — país encontrado (match exato '%s'): %s", alpha3, texto, full)
                 return full
 
-    # Diagnóstico: mostra os primeiros textos para ajudar a identificar o padrão
-    sample = [
-        (link.inner_text() or "").strip()
-        for link in links[:5]
-    ]
+        # 2) match parcial (nomes oficiais divergem entre pycountry e o site)
+        for texto, valor in candidatos:
+            if name_up in texto.upper() or texto.upper() in name_up:
+                full = f"{EDISON_BASE}{valor}" if valor.startswith("/") else valor
+                _log.debug("[EDISON] %s — país encontrado (match parcial '%s'): %s", alpha3, texto, full)
+                return full
+
     _log.debug(
-        "[EDISON] %s — não encontrado. Exemplos na página: %s",
-        alpha3, sample,
+        "[EDISON] %s — não encontrado no <select> (nome tentado: '%s'). Exemplos: %s",
+        alpha3, name, [c[0] for c in candidatos[:5]],
     )
     return None
 
@@ -217,8 +222,10 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
       1. Navega para /country-browser/ — dispensa o disclaimer/termo de uso
          (sem login real; só cai no fallback de usuário/senha se sobrar um
          campo de senha na página).
-      2. Procura o link do país (pelo alpha3 ou nome em inglês).
-      3. Navega para /document-type-browser/{id} e extrai documentos.
+      2. Lê o <select> de países e acha a URL de document-type-browser do
+         país (pelo nome em inglês via pycountry).
+      3. Navega direto pra essa URL e extrai os modelos (links
+         /model-browser/{id}, agrupados por heading — tipo de documento).
 
     Retorna:
         Lista de dicts com os documentos, [] se país não encontrado,
@@ -298,59 +305,66 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
                 return []
 
             # ── Passo 5: Extrai documentos ────────────────────────────────────
-            # Padrão A: tabela com linhas
-            linhas = page.query_selector_all("table tbody tr, .document-row, .result-row")
-            for linha in linhas:
-                try:
-                    celulas = linha.query_selector_all("td")
-                    texto_linha = (linha.inner_text() or "").strip()
-                    if not texto_linha:
-                        continue
+            # Confirmado navegando o site de verdade (2026-07): não é uma
+            # tabela, é uma lista de <a href="/model-browser/{id}"> agrupados
+            # sob headings (<h*>) como "National Passport:", "Diplomatic
+            # Passport:", "Official Passport:" etc. Percorre o DOM em ordem
+            # (via page.evaluate — mais confiável que tentar recriar isso com
+            # query_selector, já que precisamos saber qual heading veio antes
+            # de cada link) pra associar cada modelo ao heading mais recente.
+            brutos = page.evaluate(
+                """
+                () => {
+                    const main = document.querySelector('main');
+                    if (!main) return [];
+                    const out = [];
+                    let heading = null;
+                    const walk = (node) => {
+                        for (const el of node.children) {
+                            if (/^H[1-6]$/.test(el.tagName)) {
+                                heading = el.textContent.trim().replace(/:\\s*$/, '');
+                            } else if (
+                                el.tagName === 'A'
+                                && el.getAttribute('href')
+                                && el.getAttribute('href').includes('/model-browser/')
+                            ) {
+                                out.push({
+                                    heading: heading,
+                                    texto: el.textContent.trim(),
+                                    href: el.getAttribute('href'),
+                                });
+                            } else {
+                                walk(el);
+                            }
+                        }
+                    };
+                    walk(main);
+                    return out;
+                }
+                """
+            )
 
-                    tipo_desc = celulas[0].inner_text().strip() if len(celulas) > 0 else texto_linha
-                    ano_raw   = celulas[1].inner_text().strip() if len(celulas) > 1 else ""
-                    codigo    = celulas[2].inner_text().strip() if len(celulas) > 2 else ""
-
-                    anos = _re.findall(r"\b(19|20)\d{2}\b", ano_raw or texto_linha)
-                    ano_inicio = int(min(anos)) if anos else None
-                    ano_fim    = int(max(anos)) if len(anos) > 1 else None
-
-                    documentos.append({
-                        "codigo":     codigo or f"{alpha3}-{len(documentos)+1:03d}",
-                        "tipo_desc":  tipo_desc,
-                        "ano_inicio": ano_inicio,
-                        "ano_fim":    ano_fim,
-                        "fonte":      "edisontd",
-                        "url":        doc_url,
-                    })
-                except Exception:
+            for item in brutos:
+                texto = (item.get("texto") or "").strip()
+                href = (item.get("href") or "").strip()
+                heading = (item.get("heading") or "").strip()
+                if not href:
                     continue
 
-            # Padrão B: lista de links (fallback)
-            if not documentos:
-                links = page.query_selector_all("a.document-link, ul.documents a, .doc-list a, li a")
-                for link in links:
-                    texto = (link.inner_text() or "").strip()
-                    href  = link.get_attribute("href") or ""
-                    if not texto:
-                        continue
-                    anos = _re.findall(r"\b(19|20)\d{2}\b", texto)
-                    documentos.append({
-                        "codigo":     href.split("/")[-1].replace(".html", ""),
-                        "tipo_desc":  texto,
-                        "ano_inicio": int(min(anos)) if anos else None,
-                        "ano_fim":    int(max(anos)) if len(anos) > 1 else None,
-                        "fonte":      "edisontd",
-                        "url":        f"{EDISON_BASE}{href}" if href.startswith("/") else href,
-                    })
+                anos = _re.findall(r"\b(19|20)\d{2}\b", texto)
+                model_id = href.rstrip("/").split("/")[-1]
+
+                documentos.append({
+                    "codigo":     f"{alpha3}-{model_id}",
+                    "tipo_desc":  f"{heading} — {texto}".strip(" —"),
+                    "ano_inicio": int(min(anos)) if anos else None,
+                    "ano_fim":    int(max(anos)) if len(anos) > 1 else None,
+                    "fonte":      "edisontd",
+                    "url":        f"{EDISON_BASE}{href}" if href.startswith("/") else href,
+                })
 
             if not documentos:
-                _log.debug(
-                    "[EDISON] %s — nenhum documento extraído de %s. "
-                    "HTML: %s",
-                    alpha3, doc_url,
-                    page.content()[:500],
-                )
+                _log.debug("[EDISON] %s — nenhum documento extraído de %s.", alpha3, doc_url)
 
             browser.close()
 

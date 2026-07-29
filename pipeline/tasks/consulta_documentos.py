@@ -128,8 +128,15 @@ def _scrape_prado(alpha3: str) -> Optional[List[Dict[str, Any]]]:
             except PWTimeout:
                 _log.warning("[PRADO] Timeout na home. Tentando continuar...")
 
-            # ── Passo 2: página de índice do país ────────────────────────────
-            country_url = f"{PRADO_BASE}/{alpha3}/index.html"
+            # ── Passo 2: página de listagem de documentos do país ────────────
+            # Confirmado navegando o site de verdade (2026-07): a URL correta
+            # tem o segmento "prado-documents/" no meio e termina em
+            # "all/docs-all.html" (lista todos os documentos do país, de
+            # todas as categorias, numa página só). A URL antiga
+            # ("{PRADO_BASE}/{alpha3}/index.html") não existe — resultava em
+            # página de erro do navegador, então _scrape_prado sempre
+            # retornava None/vazio, mesmo com Playwright funcionando.
+            country_url = f"{PRADO_BASE}/prado-documents/{alpha3}/all/docs-all.html"
             try:
                 resp = page.goto(country_url, wait_until="networkidle", timeout=8_000)
             except PWTimeout:
@@ -175,12 +182,24 @@ def _scrape_prado(alpha3: str) -> Optional[List[Dict[str, Any]]]:
                 tipo_code = codigo.split("-")[1] if len(codigo.split("-")) >= 2 else "??"
                 tipo_desc = PRADO_TIPO_MAP.get(tipo_code, f"Tipo {tipo_code}")
 
+                # LIMITAÇÃO CONHECIDA (2026-07): no layout atual do PRADO, o
+                # texto do link é só "{codigo} - {DESCRIÇÃO}" (ex: "BRA-AO-06001
+                # - PASSAPORTE"), sem ano — a data ("First Issued On: ...")
+                # fica em outro elemento da página, fora do link. Por isso
+                # ano_inicio/ano_fim ficam None na prática. Dá pra melhorar
+                # isso depois lendo o texto ao redor do link via
+                # page.evaluate (igual foi feito em consulta_edisontd.py),
+                # mas não foi necessário pro objetivo atual (saber se o
+                # documento existe e seu código).
                 anos = _RE_ANO.findall(texto)
                 ano_inicio = int(min(anos)) if anos else None
                 ano_fim    = int(max(anos)) if len(anos) > 1 else None
 
+                # Confirmado navegando o site de verdade (2026-07): a página
+                # de detalhe do documento fica em /prado/en/{codigo}/index.html
+                # (não "/prado/en/{alpha3}/{codigo}.html", que não existe).
                 url_doc = (
-                    f"https://www.consilium.europa.eu/prado/en/{alpha3}/{codigo}.html"
+                    f"https://www.consilium.europa.eu/prado/en/{codigo}/index.html"
                 )
 
                 documentos.append({

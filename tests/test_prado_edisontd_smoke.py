@@ -23,10 +23,9 @@ externos numa suíte maior no futuro:
     pytest -m "not external"
 
 País-canário: Brasil (BRA). Escolhido por ter presença estável e conhecida
-no PRADO — se o BRA parar de aparecer lá, é sinal forte de quebra real, não
-coincidência de um país obscuro sem dados. Para o EdisonTD (fonte
-secundária, focada em países fora do PRADO) não assumimos que o BRA tenha
-documentos lá — só que o scraper consegue navegar e responder algo.
+tanto no PRADO quanto no EdisonTD (confirmado navegando os dois sites ao
+vivo em 2026-07) — se o BRA parar de aparecer em qualquer um dos dois, é
+sinal forte de quebra real, não coincidência de um país obscuro sem dados.
 
 Nem PRADO nem EdisonTD exigem login de verdade pra esse fluxo — o EdisonTD
 só tem um disclaimer/termo de uso com botão de confirmação (dispensado
@@ -111,14 +110,28 @@ def test_edisontd_country_browser_acessivel():
 
 def test_edisontd_scraper_navega_e_responde():
     """
-    Exercita o scraper real (_scrape_edison): dispensa o disclaimer e
-    navega até a lista de documentos. Não afirma que o BRA tem documentos
-    ali (EdisonTD é fonte secundária, focada em países fora do PRADO) — só
-    que o fluxo roda sem quebrar e devolve uma lista (mesmo que vazia),
-    nunca None. Não depende de nenhuma credencial configurada.
+    Exercita o scraper real (_scrape_edison): dispensa o disclaimer,
+    escolhe o país no <select> e extrai a lista de modelos agrupados por
+    heading (National Passport, Diplomatic Passport etc.).
+
+    O Brasil tem presença confirmada no EdisonTD (verificado manualmente em
+    2026-07 — dezenas de modelos cadastrados), então, diferente do teste
+    inicial mais cauteloso, afirmamos len() > 0 aqui também. Não depende de
+    nenhuma credencial configurada.
     """
     documentos = _scrape_edison(CANARIO)
     assert documentos is not None, (
-        "_scrape_edison retornou None — Playwright indisponível, login "
-        "falhou, ou site inacessível (ver logs acima)."
+        "_scrape_edison retornou None — Playwright indisponível, disclaimer "
+        "não dispensado, ou site inacessível (ver logs acima)."
+    )
+    assert len(documentos) > 0, (
+        f"EdisonTD respondeu, mas nenhum documento foi extraído para "
+        f"'{CANARIO}' — o país tem presença conhecida no site, então isso "
+        "indica que o <select> de países ou a extração de /model-browser/ "
+        "mudaram de estrutura."
+    )
+    doc = documentos[0]
+    assert doc.get("codigo"), "Documento extraído sem campo 'codigo'."
+    assert doc.get("url", "").startswith("https://www.edisontd.nl"), (
+        "URL do documento fora do domínio esperado — parsing pode estar errado."
     )
