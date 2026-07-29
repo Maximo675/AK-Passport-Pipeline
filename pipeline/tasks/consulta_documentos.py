@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -85,9 +87,23 @@ def _playwright_disponivel() -> bool:
         return False
 
 
-def _scrape_prado(alpha3: str) -> Optional[List[Dict[str, Any]]]:
+def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
     """
     Usa Playwright para extrair a lista de documentos de um país no PRADO.
+
+    Args:
+        alpha3: Sigla Alpha-3 do país.
+        page:   Página do Playwright já aberta, opcional. Quando fornecida
+                (chamada em lote — ver `enriquecer_paises_novos`), reaproveita
+                o MESMO navegador/contexto entre vários países em vez de abrir
+                um novo a cada chamada. Isso importa porque o PRADO tem um
+                bot-check (Cloudflare/GSC) na primeira visita: com um
+                navegador por país, um lote de N países dispara N desafios
+                anti-bot seguidos vindos do mesmo IP — exatamente o padrão que
+                sistemas anti-bot costumam sinalizar. Reaproveitando o mesmo
+                contexto (mesmo cookie de sessão), o desafio só precisa ser
+                resolvido uma vez por lote. Se None (uso avulso, ex: testes),
+                abre e fecha um navegador só pra essa chamada, como antes.
 
     Retorna:
         Lista de dicts com dados do documento, ou None se Playwright não
@@ -104,11 +120,15 @@ def _scrape_prado(alpha3: str) -> Optional[List[Dict[str, Any]]]:
     from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
     documentos: List[Dict[str, Any]] = []
+    _dono_do_navegador = page is None
+    _pw = None
+    _browser = None
 
     try:
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            ctx = browser.new_context(
+        if _dono_do_navegador:
+            _pw = sync_playwright().start()
+            _browser = _pw.chromium.launch(headless=True)
+            ctx = _browser.new_context(
                 user_agent=(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -118,105 +138,110 @@ def _scrape_prado(alpha3: str) -> Optional[List[Dict[str, Any]]]:
             )
             page = ctx.new_page()
 
-            # ── Passo 1: home do PRADO (passa o bot-check JS do Cloudflare) ──
-            try:
-                page.goto(
-                    f"{PRADO_BASE}/prado-start-page.html",
-                    wait_until="networkidle",
-                    timeout=8_000,
-                )
-            except PWTimeout:
-                _log.warning("[PRADO] Timeout na home. Tentando continuar...")
+        # ── Passo 1: home do PRADO (passa o bot-check JS do Cloudflare) ──
+        # Idempotente: se o cookie de sessão já foi obtido antes nesse mesmo
+        # contexto (lote reaproveitando página), essa navegação é rápida e
+        # não dispara o desafio de novo.
+        try:
+            page.goto(
+                f"{PRADO_BASE}/prado-start-page.html",
+                wait_until="networkidle",
+                timeout=8_000,
+            )
+        except PWTimeout:
+            _log.warning("[PRADO] Timeout na home. Tentando continuar...")
 
-            # ── Passo 2: página de listagem de documentos do país ────────────
-            # Confirmado navegando o site de verdade (2026-07): a URL correta
-            # tem o segmento "prado-documents/" no meio e termina em
-            # "all/docs-all.html" (lista todos os documentos do país, de
-            # todas as categorias, numa página só). A URL antiga
-            # ("{PRADO_BASE}/{alpha3}/index.html") não existe — resultava em
-            # página de erro do navegador, então _scrape_prado sempre
-            # retornava None/vazio, mesmo com Playwright funcionando.
-            country_url = f"{PRADO_BASE}/prado-documents/{alpha3}/all/docs-all.html"
-            try:
-                resp = page.goto(country_url, wait_until="networkidle", timeout=8_000)
-            except PWTimeout:
-                _log.warning("[PRADO] Timeout ao carregar país '%s'.", alpha3)
-                browser.close()
-                return None
+        # ── Passo 2: página de listagem de documentos do país ────────────
+        # Confirmado navegando o site de verdade (2026-07): a URL correta
+        # tem o segmento "prado-documents/" no meio e termina em
+        # "all/docs-all.html" (lista todos os documentos do país, de
+        # todas as categorias, numa página só). A URL antiga
+        # ("{PRADO_BASE}/{alpha3}/index.html") não existe — resultava em
+        # página de erro do navegador, então _scrape_prado sempre
+        # retornava None/vazio, mesmo com Playwright funcionando.
+        country_url = f"{PRADO_BASE}/prado-documents/{alpha3}/all/docs-all.html"
+        try:
+            resp = page.goto(country_url, wait_until="networkidle", timeout=8_000)
+        except PWTimeout:
+            _log.warning("[PRADO] Timeout ao carregar país '%s'.", alpha3)
+            return None
 
-            if resp and resp.status == 404:
-                _log.info("[PRADO] País '%s' não encontrado no PRADO (404).", alpha3)
-                browser.close()
-                return []
+        if resp and resp.status == 404:
+            _log.info("[PRADO] País '%s' não encontrado no PRADO (404).", alpha3)
+            return []
 
-            # ── Passo 3: extrai links de documentos ──────────────────────────
-            # PRADO lista os documentos como links <a href="COM-AO-01001.html">
-            # Tenta múltiplos seletores para robustez contra mudanças de layout.
-            seletores = [
-                f"a[href*='{alpha3}-']",
-                "table.toc a",
-                ".prado-document-list a",
-                "ul.document-list a",
-                "a[href$='.html']:not([href*='index'])",
-            ]
+        # ── Passo 3: extrai links de documentos ──────────────────────────
+        # PRADO lista os documentos como links <a href="COM-AO-01001.html">
+        # Tenta múltiplos seletores para robustez contra mudanças de layout.
+        seletores = [
+            f"a[href*='{alpha3}-']",
+            "table.toc a",
+            ".prado-document-list a",
+            "ul.document-list a",
+            "a[href$='.html']:not([href*='index'])",
+        ]
 
-            links_encontrados = []
-            for sel in seletores:
-                candidatos = page.query_selector_all(sel)
-                if candidatos:
-                    links_encontrados = candidatos
-                    break
+        links_encontrados = []
+        for sel in seletores:
+            candidatos = page.query_selector_all(sel)
+            if candidatos:
+                links_encontrados = candidatos
+                break
 
-            for link in links_encontrados:
-                href = (link.get_attribute("href") or "").strip()
-                texto = (link.inner_text() or "").strip()
+        for link in links_encontrados:
+            href = (link.get_attribute("href") or "").strip()
+            texto = (link.inner_text() or "").strip()
 
-                # Garante que é um documento do próprio país (ex: COM-AO-01001.html)
-                codigo_match = re.search(
-                    rf"({re.escape(alpha3)}-[A-Z]{{2}}-\d+)", href, re.IGNORECASE
-                )
-                if not codigo_match:
-                    continue
+            # Garante que é um documento do próprio país (ex: COM-AO-01001.html)
+            codigo_match = re.search(
+                rf"({re.escape(alpha3)}-[A-Z]{{2}}-\d+)", href, re.IGNORECASE
+            )
+            if not codigo_match:
+                continue
 
-                codigo = codigo_match.group(1).upper()
-                tipo_code = codigo.split("-")[1] if len(codigo.split("-")) >= 2 else "??"
-                tipo_desc = PRADO_TIPO_MAP.get(tipo_code, f"Tipo {tipo_code}")
+            codigo = codigo_match.group(1).upper()
+            tipo_code = codigo.split("-")[1] if len(codigo.split("-")) >= 2 else "??"
+            tipo_desc = PRADO_TIPO_MAP.get(tipo_code, f"Tipo {tipo_code}")
 
-                # LIMITAÇÃO CONHECIDA (2026-07): no layout atual do PRADO, o
-                # texto do link é só "{codigo} - {DESCRIÇÃO}" (ex: "BRA-AO-06001
-                # - PASSAPORTE"), sem ano — a data ("First Issued On: ...")
-                # fica em outro elemento da página, fora do link. Por isso
-                # ano_inicio/ano_fim ficam None na prática. Dá pra melhorar
-                # isso depois lendo o texto ao redor do link via
-                # page.evaluate (igual foi feito em consulta_edisontd.py),
-                # mas não foi necessário pro objetivo atual (saber se o
-                # documento existe e seu código).
-                anos = _RE_ANO.findall(texto)
-                ano_inicio = int(min(anos)) if anos else None
-                ano_fim    = int(max(anos)) if len(anos) > 1 else None
+            # LIMITAÇÃO CONHECIDA (2026-07): no layout atual do PRADO, o
+            # texto do link é só "{codigo} - {DESCRIÇÃO}" (ex: "BRA-AO-06001
+            # - PASSAPORTE"), sem ano — a data ("First Issued On: ...")
+            # fica em outro elemento da página, fora do link. Por isso
+            # ano_inicio/ano_fim ficam None na prática. Dá pra melhorar
+            # isso depois lendo o texto ao redor do link via
+            # page.evaluate (igual foi feito em consulta_edisontd.py),
+            # mas não foi necessário pro objetivo atual (saber se o
+            # documento existe e seu código).
+            anos = _RE_ANO.findall(texto)
+            ano_inicio = int(min(anos)) if anos else None
+            ano_fim    = int(max(anos)) if len(anos) > 1 else None
 
-                # Confirmado navegando o site de verdade (2026-07): a página
-                # de detalhe do documento fica em /prado/en/{codigo}/index.html
-                # (não "/prado/en/{alpha3}/{codigo}.html", que não existe).
-                url_doc = (
-                    f"https://www.consilium.europa.eu/prado/en/{codigo}/index.html"
-                )
+            # Confirmado navegando o site de verdade (2026-07): a página
+            # de detalhe do documento fica em /prado/en/{codigo}/index.html
+            # (não "/prado/en/{alpha3}/{codigo}.html", que não existe).
+            url_doc = (
+                f"https://www.consilium.europa.eu/prado/en/{codigo}/index.html"
+            )
 
-                documentos.append({
-                    "codigo":       codigo,
-                    "tipo_code":    tipo_code,
-                    "tipo_desc":    tipo_desc,
-                    "descricao":    texto,
-                    "ano_inicio":   ano_inicio,
-                    "ano_fim":      ano_fim,
-                    "url":          url_doc,
-                })
-
-            browser.close()
+            documentos.append({
+                "codigo":       codigo,
+                "tipo_code":    tipo_code,
+                "tipo_desc":    tipo_desc,
+                "descricao":    texto,
+                "ano_inicio":   ano_inicio,
+                "ano_fim":      ano_fim,
+                "url":          url_doc,
+            })
 
     except Exception as exc:
         _log.error("[PRADO] Erro inesperado ao consultar '%s': %s", alpha3, exc)
         return None
+    finally:
+        if _dono_do_navegador:
+            if _browser is not None:
+                _browser.close()
+            if _pw is not None:
+                _pw.stop()
 
     return documentos
 
@@ -228,6 +253,7 @@ def consultar_pais_prado(
     alpha3: str,
     cache_path: Optional[Path] = None,
     forcar_atualizacao: bool = False,
+    page=None,
 ) -> Dict[str, Any]:
     """
     Consulta o PRADO para um país e retorna seus documentos conhecidos.
@@ -237,6 +263,11 @@ def consultar_pais_prado(
         alpha3:             Sigla Alpha-3 do país (ex: "COM" para Comores).
         cache_path:         Caminho do JSON de cache. None = usa PATH_PRADO_CACHE.
         forcar_atualizacao: Se True, ignora cache e refaz a consulta web.
+        page:               Página do Playwright já aberta, opcional — repassada
+                             pra `_scrape_prado` pra reaproveitar um navegador
+                             compartilhado entre vários países (ver
+                             `enriquecer_paises_novos`). None = comportamento
+                             de sempre (abre/fecha navegador próprio).
 
     Returns:
         Dict com keys: alpha3, documentos, total, atualizado_em, fonte.
@@ -258,7 +289,7 @@ def consultar_pais_prado(
         return entrada
 
     logger.info("[PRADO] %s — buscando online...", alpha3)
-    documentos = _scrape_prado(alpha3)
+    documentos = _scrape_prado(alpha3, page=page)
 
     if documentos is None:
         logger.warning(
@@ -290,16 +321,30 @@ def enriquecer_paises_novos(
     paises_novos: List[str],
     cache_path: Optional[Path] = None,
     apenas_passaportes: bool = True,
+    forcar_atualizacao: bool = False,
+    atraso_entre_paises_s: float = 2.0,
 ) -> Dict[str, Any]:
     """
     Para cada país novo detectado no bucket, consulta o PRADO e retorna
     um resumo estruturado dos modelos de documentos conhecidos.
 
+    Reaproveita UM ÚNICO navegador/contexto Playwright pra todo o lote, em
+    vez de abrir um novo por país (ver `_scrape_prado`). Isso importa porque
+    o PRADO tem um bot-check na primeira visita — com um navegador por país,
+    um lote de N países dispara N desafios anti-bot seguidos vindos do mesmo
+    IP, o que é exatamente o tipo de padrão que sistemas anti-bot vigiam. Com
+    o contexto compartilhado, o desafio só é resolvido uma vez por lote. Um
+    pequeno atraso (`atraso_entre_paises_s`) entre consultas reais (não entre
+    hits de cache) reduz ainda mais esse padrão.
+
     Args:
-        paises_novos:       Lista de siglas Alpha-3 (ex: ["COM", "SSD"]).
-        cache_path:         Caminho do JSON de cache.
-        apenas_passaportes: Se True, filtra apenas documentos tipo AO/AE
-                            (passaportes ordinários e de emergência).
+        paises_novos:          Lista de siglas Alpha-3 (ex: ["COM", "SSD"]).
+        cache_path:            Caminho do JSON de cache.
+        apenas_passaportes:    Se True, filtra apenas documentos tipo AO/AE
+                               (passaportes ordinários e de emergência).
+        forcar_atualizacao:    Se True, ignora cache pra todos os países do lote.
+        atraso_entre_paises_s: Pausa entre países que exigem consulta online
+                               de verdade. 0 desativa a pausa.
 
     Returns:
         Dict alpha3 → resultado do PRADO.
@@ -314,25 +359,76 @@ def enriquecer_paises_novos(
         "[PRADO] Iniciando consulta para %d país(es): %s",
         len(paises_novos), ", ".join(paises_novos),
     )
+
+    cp = Path(cache_path) if cache_path else PATH_PRADO_CACHE
+    cache_atual = _load_cache(cp)
+
+    def _precisa_rede(a: str) -> bool:
+        return forcar_atualizacao or a.upper().strip() not in cache_atual
+
     resultados: Dict[str, Any] = {}
     total = len(paises_novos)
 
-    for i, alpha3 in enumerate(paises_novos, 1):
-        resultado = consultar_pais_prado(alpha3=alpha3, cache_path=cache_path)
+    # Só abre navegador se ao menos um país do lote realmente precisar de
+    # consulta online — se tudo já está em cache, não há nenhum motivo pra
+    # pagar o custo (nem o risco) de abrir um Chromium.
+    algum_precisa_rede = any(_precisa_rede(a) for a in paises_novos)
+    pw = None
+    browser = None
+    ctx = None
 
-        if apenas_passaportes:
-            resultado = dict(resultado)
-            resultado["documentos"] = [
-                d for d in resultado.get("documentos", [])
-                if d.get("tipo_code") in {"AO", "AE", "AF", "AD", "AP"}
-            ]
-            resultado["total"] = len(resultado["documentos"])
+    if algum_precisa_rede and _playwright_disponivel():
+        from playwright.sync_api import sync_playwright
 
-        resultados[alpha3] = resultado
-        logger.info(
-            "[PRADO] (%d/%d) %s — %d passaporte(s).",
-            i, total, alpha3, resultado["total"],
+        pw = sync_playwright().start()
+        browser = pw.chromium.launch(headless=True)
+        ctx = browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            locale="pt-BR",
         )
+
+    try:
+        for i, alpha3 in enumerate(paises_novos, 1):
+            precisa_rede = _precisa_rede(alpha3)
+            page = ctx.new_page() if (ctx is not None and precisa_rede) else None
+            try:
+                resultado = consultar_pais_prado(
+                    alpha3=alpha3,
+                    cache_path=cache_path,
+                    forcar_atualizacao=forcar_atualizacao,
+                    page=page,
+                )
+            finally:
+                if page is not None:
+                    page.close()
+
+            if apenas_passaportes:
+                resultado = dict(resultado)
+                resultado["documentos"] = [
+                    d for d in resultado.get("documentos", [])
+                    if d.get("tipo_code") in {"AO", "AE", "AF", "AD", "AP"}
+                ]
+                resultado["total"] = len(resultado["documentos"])
+
+            resultados[alpha3] = resultado
+            logger.info(
+                "[PRADO] (%d/%d) %s — %d passaporte(s).",
+                i, total, alpha3, resultado["total"],
+            )
+
+            # Pausa só após consultas reais (cache hit é instantâneo, não
+            # precisa de espaçamento) e só se ainda houver país seguinte.
+            if precisa_rede and i < total and atraso_entre_paises_s > 0:
+                time.sleep(atraso_entre_paises_s + random.uniform(0, 1.0))
+    finally:
+        if browser is not None:
+            browser.close()
+        if pw is not None:
+            pw.stop()
 
     com_docs = sum(1 for r in resultados.values() if r["total"] > 0)
     logger.info(

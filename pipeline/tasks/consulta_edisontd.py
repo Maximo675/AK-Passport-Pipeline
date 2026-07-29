@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import json
 import logging
+import random
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -214,7 +216,7 @@ def _do_login(page, alpha3: str) -> bool:
     return True
 
 
-def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
+def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
     """
     Acessa o EdisonTD e busca documentos de viagem do país informado.
 
@@ -226,6 +228,14 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
          país (pelo nome em inglês via pycountry).
       3. Navega direto pra essa URL e extrai os modelos (links
          /model-browser/{id}, agrupados por heading — tipo de documento).
+
+    Args:
+        alpha3: Sigla Alpha-3 do país.
+        page:   Página do Playwright já aberta, opcional. Quando fornecida
+                (chamada em lote — ver `enriquecer_paises_edisontd`),
+                reaproveita o mesmo navegador/contexto entre vários países,
+                em vez de abrir um novo (e refazer o disclaimer) a cada
+                chamada. None = abre e fecha navegador próprio, como antes.
 
     Retorna:
         Lista de dicts com os documentos, [] se país não encontrado,
@@ -243,11 +253,15 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
     import re as _re
 
     documentos: List[Dict[str, Any]] = []
+    _dono_do_navegador = page is None
+    _pw = None
+    _browser = None
 
     try:
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            ctx = browser.new_context(
+        if _dono_do_navegador:
+            _pw = sync_playwright().start()
+            _browser = _pw.chromium.launch(headless=True)
+            ctx = _browser.new_context(
                 user_agent=(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -257,120 +271,118 @@ def _scrape_edison(alpha3: str) -> Optional[List[Dict[str, Any]]]:
             )
             page = ctx.new_page()
 
-            # ── Passo 1: Navega para country-browser ─────────────────────────
+        # ── Passo 1: Navega para country-browser ─────────────────────────
+        try:
+            page.goto(EDISON_COUNTRY_URL, wait_until="networkidle", timeout=20_000)
+        except PWTimeout:
+            _log.warning("[EDISON] Timeout ao acessar country-browser.")
+            return None
+
+        # ── Passo 2: dispensa disclaimer/termo de uso, se aparecer ─────────
+        # O site normalmente NÃO exige login de verdade — só um aviso com
+        # botão de confirmação (ver _aceitar_disclaimer). Só tentamos o
+        # fluxo de usuário/senha (_do_login) no caso raro de sobrar um
+        # campo de senha na página mesmo depois de dispensar o aviso.
+        _aceitar_disclaimer(page, alpha3)
+
+        if page.query_selector("input[type='password']"):
+            if not _do_login(page, alpha3):
+                return None
+            # Volta para country-browser após login
             try:
                 page.goto(EDISON_COUNTRY_URL, wait_until="networkidle", timeout=20_000)
             except PWTimeout:
-                _log.warning("[EDISON] Timeout ao acessar country-browser.")
-                browser.close()
+                _log.warning("[EDISON] Timeout ao acessar country-browser após login.")
                 return None
 
-            # ── Passo 2: dispensa disclaimer/termo de uso, se aparecer ─────────
-            # O site normalmente NÃO exige login de verdade — só um aviso com
-            # botão de confirmação (ver _aceitar_disclaimer). Só tentamos o
-            # fluxo de usuário/senha (_do_login) no caso raro de sobrar um
-            # campo de senha na página mesmo depois de dispensar o aviso.
-            _aceitar_disclaimer(page, alpha3)
+        # ── Passo 3: Encontra o link do país ─────────────────────────────
+        doc_url = _find_country_doc_url(page, alpha3)
+        if not doc_url:
+            _log.info("[EDISON] %s — país não encontrado no country-browser.", alpha3)
+            return []
 
-            if page.query_selector("input[type='password']"):
-                if not _do_login(page, alpha3):
-                    browser.close()
-                    return None
-                # Volta para country-browser após login
-                try:
-                    page.goto(EDISON_COUNTRY_URL, wait_until="networkidle", timeout=20_000)
-                except PWTimeout:
-                    _log.warning("[EDISON] Timeout ao acessar country-browser após login.")
-                    browser.close()
-                    return None
+        # ── Passo 4: Navega para a página de documentos do país ───────────
+        try:
+            resp = page.goto(doc_url, wait_until="networkidle", timeout=20_000)
+        except PWTimeout:
+            _log.warning("[EDISON] Timeout ao carregar documentos de '%s' (%s).", alpha3, doc_url)
+            return None
 
-            # ── Passo 3: Encontra o link do país ─────────────────────────────
-            doc_url = _find_country_doc_url(page, alpha3)
-            if not doc_url:
-                _log.info("[EDISON] %s — país não encontrado no country-browser.", alpha3)
-                browser.close()
-                return []
+        if resp and resp.status in (403, 404):
+            _log.info("[EDISON] '%s' — página não encontrada (%d).", alpha3, resp.status)
+            return []
 
-            # ── Passo 4: Navega para a página de documentos do país ───────────
-            try:
-                resp = page.goto(doc_url, wait_until="networkidle", timeout=20_000)
-            except PWTimeout:
-                _log.warning("[EDISON] Timeout ao carregar documentos de '%s' (%s).", alpha3, doc_url)
-                browser.close()
-                return None
-
-            if resp and resp.status in (403, 404):
-                _log.info("[EDISON] '%s' — página não encontrada (%d).", alpha3, resp.status)
-                browser.close()
-                return []
-
-            # ── Passo 5: Extrai documentos ────────────────────────────────────
-            # Confirmado navegando o site de verdade (2026-07): não é uma
-            # tabela, é uma lista de <a href="/model-browser/{id}"> agrupados
-            # sob headings (<h*>) como "National Passport:", "Diplomatic
-            # Passport:", "Official Passport:" etc. Percorre o DOM em ordem
-            # (via page.evaluate — mais confiável que tentar recriar isso com
-            # query_selector, já que precisamos saber qual heading veio antes
-            # de cada link) pra associar cada modelo ao heading mais recente.
-            brutos = page.evaluate(
-                """
-                () => {
-                    const main = document.querySelector('main');
-                    if (!main) return [];
-                    const out = [];
-                    let heading = null;
-                    const walk = (node) => {
-                        for (const el of node.children) {
-                            if (/^H[1-6]$/.test(el.tagName)) {
-                                heading = el.textContent.trim().replace(/:\\s*$/, '');
-                            } else if (
-                                el.tagName === 'A'
-                                && el.getAttribute('href')
-                                && el.getAttribute('href').includes('/model-browser/')
-                            ) {
-                                out.push({
-                                    heading: heading,
-                                    texto: el.textContent.trim(),
-                                    href: el.getAttribute('href'),
-                                });
-                            } else {
-                                walk(el);
-                            }
+        # ── Passo 5: Extrai documentos ────────────────────────────────────
+        # Confirmado navegando o site de verdade (2026-07): não é uma
+        # tabela, é uma lista de <a href="/model-browser/{id}"> agrupados
+        # sob headings (<h*>) como "National Passport:", "Diplomatic
+        # Passport:", "Official Passport:" etc. Percorre o DOM em ordem
+        # (via page.evaluate — mais confiável que tentar recriar isso com
+        # query_selector, já que precisamos saber qual heading veio antes
+        # de cada link) pra associar cada modelo ao heading mais recente.
+        brutos = page.evaluate(
+            """
+            () => {
+                const main = document.querySelector('main');
+                if (!main) return [];
+                const out = [];
+                let heading = null;
+                const walk = (node) => {
+                    for (const el of node.children) {
+                        if (/^H[1-6]$/.test(el.tagName)) {
+                            heading = el.textContent.trim().replace(/:\\s*$/, '');
+                        } else if (
+                            el.tagName === 'A'
+                            && el.getAttribute('href')
+                            && el.getAttribute('href').includes('/model-browser/')
+                        ) {
+                            out.push({
+                                heading: heading,
+                                texto: el.textContent.trim(),
+                                href: el.getAttribute('href'),
+                            });
+                        } else {
+                            walk(el);
                         }
-                    };
-                    walk(main);
-                    return out;
-                }
-                """
-            )
+                    }
+                };
+                walk(main);
+                return out;
+            }
+            """
+        )
 
-            for item in brutos:
-                texto = (item.get("texto") or "").strip()
-                href = (item.get("href") or "").strip()
-                heading = (item.get("heading") or "").strip()
-                if not href:
-                    continue
+        for item in brutos:
+            texto = (item.get("texto") or "").strip()
+            href = (item.get("href") or "").strip()
+            heading = (item.get("heading") or "").strip()
+            if not href:
+                continue
 
-                anos = _re.findall(r"\b(19|20)\d{2}\b", texto)
-                model_id = href.rstrip("/").split("/")[-1]
+            anos = _re.findall(r"\b(19|20)\d{2}\b", texto)
+            model_id = href.rstrip("/").split("/")[-1]
 
-                documentos.append({
-                    "codigo":     f"{alpha3}-{model_id}",
-                    "tipo_desc":  f"{heading} — {texto}".strip(" —"),
-                    "ano_inicio": int(min(anos)) if anos else None,
-                    "ano_fim":    int(max(anos)) if len(anos) > 1 else None,
-                    "fonte":      "edisontd",
-                    "url":        f"{EDISON_BASE}{href}" if href.startswith("/") else href,
-                })
+            documentos.append({
+                "codigo":     f"{alpha3}-{model_id}",
+                "tipo_desc":  f"{heading} — {texto}".strip(" —"),
+                "ano_inicio": int(min(anos)) if anos else None,
+                "ano_fim":    int(max(anos)) if len(anos) > 1 else None,
+                "fonte":      "edisontd",
+                "url":        f"{EDISON_BASE}{href}" if href.startswith("/") else href,
+            })
 
-            if not documentos:
-                _log.debug("[EDISON] %s — nenhum documento extraído de %s.", alpha3, doc_url)
-
-            browser.close()
+        if not documentos:
+            _log.debug("[EDISON] %s — nenhum documento extraído de %s.", alpha3, doc_url)
 
     except Exception as exc:
         _log.error("[EDISON] Erro inesperado ao consultar '%s': %s", alpha3, exc)
         return None
+    finally:
+        if _dono_do_navegador:
+            if _browser is not None:
+                _browser.close()
+            if _pw is not None:
+                _pw.stop()
 
     return documentos
 
@@ -386,11 +398,18 @@ def consultar_pais_edisontd(
     alpha3: str,
     cache_path: Optional[Path] = None,
     forcar_atualizacao: bool = False,
+    page=None,
 ) -> Dict[str, Any]:
     """
     Consulta documentos de viagem de um país no EdisonTD.
 
     Usa cache local para evitar requisições repetidas.
+
+    Args:
+        page: Página do Playwright já aberta, opcional — repassada pra
+              `_scrape_edison` pra reaproveitar um navegador compartilhado
+              entre vários países (ver `enriquecer_paises_edisontd`).
+
     Retorna dict com ``alpha3``, ``documentos``, ``total``, ``fonte``.
     """
     logger = get_run_logger()
@@ -409,7 +428,7 @@ def consultar_pais_edisontd(
         return entrada
 
     logger.info("[EDISON] %s — buscando online...", alpha3)
-    documentos = _scrape_edison(alpha3)
+    documentos = _scrape_edison(alpha3, page=page)
 
     if documentos is None:
         logger.warning(
@@ -443,9 +462,18 @@ def enriquecer_paises_edisontd(
     cache_path: Optional[Path] = None,
     apenas_passaportes: bool = True,
     forcar_atualizacao: bool = False,
+    atraso_entre_paises_s: float = 2.0,
 ) -> Dict[str, Any]:
     """
     Consulta o EdisonTD para uma lista de países e retorna os resultados.
+
+    Reaproveita UM ÚNICO navegador/contexto Playwright pra todo o lote, em
+    vez de abrir um novo por país (ver `_scrape_edison`). Com um navegador
+    por país, o disclaimer do EdisonTD precisaria ser dispensado N vezes
+    seguidas vindas do mesmo IP — com o contexto compartilhado, isso só
+    acontece uma vez por lote. Um pequeno atraso (`atraso_entre_paises_s`)
+    entre consultas reais (não entre hits de cache) reduz ainda mais esse
+    padrão de requisições em rajada.
 
     Parâmetros
     ----------
@@ -454,6 +482,10 @@ def enriquecer_paises_edisontd(
     apenas_passaportes:
         Se True, filtra apenas documentos cujo tipo_desc contenha "passport"
         (case-insensitive). Ajuste conforme a nomenclatura real do EdisonTD.
+    forcar_atualizacao:
+        Se True, ignora cache pra todos os países do lote.
+    atraso_entre_paises_s:
+        Pausa entre países que exigem consulta online de verdade. 0 desativa.
     """
     logger = get_run_logger()
 
@@ -466,31 +498,74 @@ def enriquecer_paises_edisontd(
         len(paises), ", ".join(paises),
     )
 
+    cp = Path(cache_path) if cache_path else PATH_EDISON_CACHE
+    cache_atual = _load_cache(cp)
+
+    def _precisa_rede(a: str) -> bool:
+        return forcar_atualizacao or a.upper() not in cache_atual
+
     resultados: Dict[str, Any] = {}
     total = len(paises)
 
-    for i, alpha3 in enumerate(paises, 1):
-        resultado = consultar_pais_edisontd(
-            alpha3=alpha3,
-            cache_path=cache_path,
-            forcar_atualizacao=forcar_atualizacao,
+    # Só abre navegador se ao menos um país do lote realmente precisar de
+    # consulta online.
+    algum_precisa_rede = any(_precisa_rede(a) for a in paises)
+    pw = None
+    browser = None
+    ctx = None
+
+    if algum_precisa_rede and _playwright_disponivel():
+        from playwright.sync_api import sync_playwright
+
+        pw = sync_playwright().start()
+        browser = pw.chromium.launch(headless=True)
+        ctx = browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            locale="en-US",
         )
 
-        if apenas_passaportes:
-            resultado = dict(resultado)
-            resultado["documentos"] = [
-                d for d in resultado.get("documentos", [])
-                if "passport" in (d.get("tipo_desc") or "").lower()
-                or "pasaporte" in (d.get("tipo_desc") or "").lower()
-                or "passaporte" in (d.get("tipo_desc") or "").lower()
-            ]
-            resultado["total"] = len(resultado["documentos"])
+    try:
+        for i, alpha3 in enumerate(paises, 1):
+            precisa_rede = _precisa_rede(alpha3)
+            page = ctx.new_page() if (ctx is not None and precisa_rede) else None
+            try:
+                resultado = consultar_pais_edisontd(
+                    alpha3=alpha3,
+                    cache_path=cache_path,
+                    forcar_atualizacao=forcar_atualizacao,
+                    page=page,
+                )
+            finally:
+                if page is not None:
+                    page.close()
 
-        resultados[alpha3] = resultado
-        logger.info(
-            "[EDISON] (%d/%d) %s — %d passaporte(s).",
-            i, total, alpha3, resultado["total"],
-        )
+            if apenas_passaportes:
+                resultado = dict(resultado)
+                resultado["documentos"] = [
+                    d for d in resultado.get("documentos", [])
+                    if "passport" in (d.get("tipo_desc") or "").lower()
+                    or "pasaporte" in (d.get("tipo_desc") or "").lower()
+                    or "passaporte" in (d.get("tipo_desc") or "").lower()
+                ]
+                resultado["total"] = len(resultado["documentos"])
+
+            resultados[alpha3] = resultado
+            logger.info(
+                "[EDISON] (%d/%d) %s — %d passaporte(s).",
+                i, total, alpha3, resultado["total"],
+            )
+
+            if precisa_rede and i < total and atraso_entre_paises_s > 0:
+                time.sleep(atraso_entre_paises_s + random.uniform(0, 1.0))
+    finally:
+        if browser is not None:
+            browser.close()
+        if pw is not None:
+            pw.stop()
 
     com_docs = sum(1 for r in resultados.values() if r["total"] > 0)
     logger.info(
