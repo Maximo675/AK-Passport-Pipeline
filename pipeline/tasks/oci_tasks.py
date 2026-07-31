@@ -225,11 +225,14 @@ def _camadas_no_zip_bytes(data: bytes) -> Optional[bool]:
             nomes = zf.namelist()
             if not nomes:
                 return None
-            bmps = [n.lower() for n in nomes if n.lower().endswith(".bmp")]
-            tem_wh = any("wh" in b for b in bmps)
-            tem_uv = any("uv" in b for b in bmps)
-            tem_ir = any("ir" in b for b in bmps)
-            return tem_wh and tem_uv and tem_ir
+            # Usa o mesmo detector de `validation_tasks` (import local pra não
+            # criar dependência de import no topo do módulo). Antes era um
+            # substring solto — ver comentário em `_RE_CAMADAS` sobre o falso
+            # positivo com IRQ/IRN/IRL ("ir") e TUV ("uv").
+            from pipeline.tasks.validation_tasks import detectar_camadas_em_nomes
+
+            camadas = detectar_camadas_em_nomes(nomes)
+            return all(camadas.values())
     except zipfile.BadZipFile:
         return None
     except Exception:
@@ -375,11 +378,27 @@ def baixar_artefatos(
     de dúvida (não deu pra ler o índice do ZIP no trecho baixado), sempre
     baixa por completo — nunca descarta um artefato só por causa dessa
     checagem.
+
+    Artefatos em quarentena (`pipeline/tasks/quarentena.py`) são descartados
+    antes de entrar na fila: são capturas já julgadas inaproveitáveis, e sem
+    esse filtro voltariam a ser baixadas em toda execução.
     """
     logger = get_run_logger()
     ns = _namespace()
     num_threads = (os.cpu_count() or 2) * NUM_THREADS_FACTOR
     q: queue.Queue = queue.Queue()
+
+    # Filtro de quarentena: lê o registro uma única vez para a lista inteira.
+    from pipeline.tasks.quarentena import filtrar as _filtrar_quarentena
+
+    separado = _filtrar_quarentena(nomes)
+    if separado["em_quarentena"]:
+        logger.info(
+            "[OCI] %d artefato(s) em quarentena ignorado(s) (descartados "
+            "anteriormente — ver lists/artefatos_quarentena.json).",
+            len(separado["em_quarentena"]),
+        )
+    nomes = separado["liberados"]
 
     for nome in nomes:
         q.put(nome)
@@ -558,7 +577,7 @@ def limpar_downloads_antigos(
     Apaga ZIPs em `downloads_dir` com mais de `dias_retencao` dias desde o
     download (mtime do arquivo) — libera espaço em disco automaticamente a
     cada execução, sem risco de apagar algo que um dev ainda precise pra
-    gerar o rascunho de anotação: `_buscar_canal_em_downloads` (em
+    gerar o rascunho de anotação: `_extrair_canais_do_mesmo_zip` (em
     pipeline/api/server.py) lê o ZIP bruto direto de `downloads_dir` como
     fallback quando o documento ainda não foi curado em
     marcas_selecionadas_*_ano. O prazo de retenção existe justamente pra dar

@@ -454,19 +454,119 @@ def _carregar_treinados() -> dict:
     return treinados
 
 
+def _carregar_paises_confirmados_externamente() -> dict:
+    """
+    Lê prado_paises_novos.json / edison_paises.json (mesmos arquivos que
+    `gerar_relatorio_consolidado` usa) e retorna {alpha3: "prado"/"edisontd"}
+    para países onde a fonte externa confirmou pelo menos 1 documento.
+
+    Usado para anexar ao card do Jira se o país já é confirmado por uma
+    fonte oficial (PRADO/EdisonTD) como emissor desse tipo de documento —
+    dá mais confiança ao dev que vai treinar o modelo de que não é erro de
+    captura, é modelo novo de verdade. Se nenhum dos dois JSONs existir
+    ainda (ex: rodada sem enriquecimento externo), retorna vazio — o card
+    simplesmente não menciona confirmação externa, não trava nada.
+    """
+    confirmados: dict = {}
+
+    def _ler(path: Path, fonte: str) -> None:
+        if not path.exists():
+            return
+        try:
+            dados = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return
+        for alpha3, info in dados.items():
+            if isinstance(info, dict) and info.get("total", 0) > 0:
+                confirmados.setdefault(alpha3.upper(), fonte)
+
+    _ler(REPORTS_DIR / "prado_paises_novos.json", "prado")
+    _ler(REPORTS_DIR / "edison_paises.json", "edisontd")
+    return confirmados
+
+
+def _anos_sugeridos_por_pais() -> dict:
+    """
+    Devolve {alpha3: {"ano": int, "modelo": str, "fonte": "EdisonTD"}} com o ano
+    do PASSAPORTE MAIS RECENTE catalogado para cada país nas fontes externas.
+
+    POR QUE "O MAIS RECENTE" E NÃO UM CASAMENTO EXATO
+    -------------------------------------------------
+    O EdisonTD identifica modelos por número próprio ("003 - Model 2025");
+    o nosso banco usa (país, tipo, subtipo) — ex: (AGO, P, 7). Não existe
+    ligação confiável entre os dois vocabulários (é o mesmo problema que
+    zerava o relatório consolidado por anos).
+
+    Mas o processo MANUAL do analista já resolve isso por heurística: ele abre
+    o país no EdisonTD e clica no passaporte mais recente. Se o documento é
+    novo no bucket, é provável que corresponda ao modelo mais recente
+    catalogado. Replicamos essa heurística.
+
+    IMPORTANTE: isto é uma SUGESTÃO, não leitura direta do documento. Vai pro
+    card rotulada como tal e com a fonte declarada, e NÃO é gravada como
+    `model` no banco — gravar inferência como fato seria irresponsável num
+    sistema que alimenta identificação de passaporte em fronteira.
+    """
+    sugestoes: dict = {}
+
+    def _ler(path: Path, nome_fonte: str) -> None:
+        if not path.exists():
+            return
+        try:
+            dados = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return
+        for alpha3, info in dados.items():
+            if not isinstance(info, dict):
+                continue
+            melhor = None
+            for doc in info.get("documentos") or []:
+                desc = (doc.get("tipo_desc") or "").lower()
+                # Só passaportes — carteira de habilitação, visto e afins não
+                # servem de referência para o ano de um passaporte novo.
+                if "passport" not in desc and "passaporte" not in desc:
+                    continue
+                ano = doc.get("ano_inicio")
+                if isinstance(ano, int) and (melhor is None or ano > melhor["ano"]):
+                    melhor = {
+                        "ano": ano,
+                        "modelo": doc.get("modelo") or doc.get("tipo_desc"),
+                        "fonte": nome_fonte,
+                        # Trilha de evidência — o que permite auditar a
+                        # afirmação em vez de confiar nela.
+                        "url_fonte": doc.get("url_fonte") or doc.get("url"),
+                        "print_evidencia": doc.get("print_evidencia"),
+                        "verificado_em": doc.get("verificado_em"),
+                    }
+            if melhor is not None:
+                atual = sugestoes.get(alpha3.upper())
+                if atual is None or melhor["ano"] > atual["ano"]:
+                    sugestoes[alpha3.upper()] = melhor
+
+    _ler(REPORTS_DIR / "edison_paises.json", "EdisonTD")
+    _ler(REPORTS_DIR / "prado_paises_novos.json", "PRADO")
+    return sugestoes
+
+
 def _calcular_gaps(marcas: list, treinados: dict) -> list:
     """Compara marcas da pasta com o DB e retorna lista de gaps."""
+    confirmados_externamente = _carregar_paises_confirmados_externamente()
     gaps = []
     for marca in marcas:
         key = (marca["cod"].upper(), marca["tipo"].upper(), str(marca["subtipo"]))
         ano_arquivo = int(marca["ano"]) if marca["ano"] and marca["ano"].isdigit() else None
+        fonte_confirmacao = confirmados_externamente.get(marca["cod"].upper())
+        extra = {
+            "confirmado_externamente": fonte_confirmacao is not None,
+            "fonte_confirmacao": fonte_confirmacao,
+        }
         if key not in treinados:
-            gaps.append({**marca, "motivo": "nao_treinado", "ano_treinado": None})
+            gaps.append({**marca, **extra, "motivo": "nao_treinado", "ano_treinado": None})
         elif ano_arquivo is None:
             # ND: ano desconhecido na pasta — precisa investigar em site externo
-            gaps.append({**marca, "motivo": "ano_desconhecido", "ano_treinado": treinados[key]})
+            gaps.append({**marca, **extra, "motivo": "ano_desconhecido", "ano_treinado": treinados[key]})
         elif treinados[key] and ano_arquivo > treinados[key]:
-            gaps.append({**marca, "motivo": "versao_mais_recente", "ano_treinado": treinados[key]})
+            gaps.append({**marca, **extra, "motivo": "versao_mais_recente", "ano_treinado": treinados[key]})
     return gaps
 
 
@@ -524,12 +624,31 @@ def gaps_oracle() -> dict:
     docs_novos: list = sumario.get("docs_novos") or []
 
     treinados = _carregar_treinados()
+    confirmados_externamente = _carregar_paises_confirmados_externamente()
+    # Ano do passaporte mais recente do país nas fontes externas — sugestão
+    # para documentos que chegam sem ano (ver _anos_sugeridos_por_pais).
+    sugestoes_ano = _anos_sugeridos_por_pais()
     conn = sqlite3.connect(DB_PATH) if DB_PATH.exists() else None
+
+    # Quarentena: documento descartado não volta a virar card no Jira.
+    from pipeline.tasks.quarentena import nomes_em_quarentena  # noqa: PLC0415
+
+    bloqueados = nomes_em_quarentena()
 
     gaps: list = []
     ignorados: list = []
+    em_quarentena: list = []
     try:
         for doc in docs_novos:
+            zip_origem = doc.get("zip_path") or ""
+            if zip_origem and Path(zip_origem).name in bloqueados:
+                em_quarentena.append({
+                    "cod": str(doc.get("country", "XX")).upper(),
+                    "tipo": str(doc.get("type", "?")),
+                    "subtipo": str(doc.get("subtype", "1")),
+                    "artefato": Path(zip_origem).name,
+                })
+                continue
             cod = str(doc.get("country", "XX")).upper()
             tipo = str(doc.get("type", "?"))
             subtipo = str(doc.get("subtype", "1"))
@@ -566,6 +685,8 @@ def gaps_oracle() -> dict:
             motivo = "ano_desconhecido" if sem_ano else "nao_treinado"
 
             ano_treinado = treinados.get((cod, tipo.upper(), subtipo))
+            fonte_confirmacao = confirmados_externamente.get(cod)
+            sug = sugestoes_ano.get(cod) or {}
 
             gaps.append({
                 "cod": cod,
@@ -575,9 +696,33 @@ def gaps_oracle() -> dict:
                 "ano_treinado": ano_treinado,
                 "motivo": motivo,
                 "origem": "oracle_bucket",
+                # Sugestão de ano vinda da fonte externa (passaporte mais
+                # recente catalogado para o país). NÃO é o ano do documento —
+                # é referência para quem for treinar. Ver
+                # _anos_sugeridos_por_pais para o porquê da heurística.
+                "ano_sugerido_externo": sug.get("ano"),
+                "modelo_sugerido_externo": sug.get("modelo"),
+                "fonte_ano_sugerido": sug.get("fonte"),
+                # ── Trilha de evidência (requisito DPF) ───────────────────
+                # O card precisa permitir AUDITORIA: de onde veio cada
+                # afirmação, quando foi verificada, e com que artefato o
+                # documento foi casado. Sem isso, o card é opinião da
+                # automação; com isso, é constatação verificável.
+                "url_fonte_externa": sug.get("url_fonte"),
+                "print_fonte_externa": sug.get("print_evidencia"),
+                "verificado_em": sug.get("verificado_em"),
+                "hash_perceptual": doc.get("hash"),
+                # Se o país já foi confirmado pelo PRADO ou EdisonTD como
+                # emissor real desse tipo de documento — dá mais confiança de
+                # que é modelo novo de verdade, não erro de captura.
+                "confirmado_externamente": fonte_confirmacao is not None,
+                "fonte_confirmacao": fonte_confirmacao,
                 # Não existe arquivo curado ainda — nome sintético só para
                 # exibição no Jira/logs (COD_TIPO_SUBTIPO_NOVO_ANO).
                 "filename": f"{cod}_{tipo}_{subtipo}_NOVO_{ano_final or 'ND'}.jpg",
+                # Artefato bruto de origem — necessário para descartar ESTA
+                # captura (e não o modelo inteiro) via /quarentena.
+                "artefato": Path(zip_origem).name if zip_origem else None,
             })
     finally:
         if conn is not None:
@@ -588,7 +733,58 @@ def gaps_oracle() -> dict:
         "has_gaps": len(gaps) > 0,
         "gaps": gaps,
         "ignorados": ignorados,
+        "em_quarentena": em_quarentena,
     }
+
+
+# ─── QUARENTENA DE ARTEFATOS ──────────────────────────────────────────────────
+
+@app.get("/quarentena")
+def listar_quarentena() -> dict:
+    """Lista os artefatos descartados permanentemente, com motivo e data."""
+    from pipeline.tasks.quarentena import carregar  # noqa: PLC0415
+
+    registro = carregar()
+    return {"total": len(registro), "itens": list(registro.values())}
+
+
+@app.post("/quarentena/{artefato}")
+def adicionar_quarentena(
+    artefato: str,
+    motivo: str = "descarte_manual",
+    origem: str = "api",
+) -> dict:
+    """
+    Descarta um artefato de forma permanente: ele deixa de ser baixado,
+    reanalisado e de virar card no Jira nas próximas execuções.
+
+    É isto que faz "jogar fora um documento ruim" funcionar de verdade —
+    apagar o ZIP local não resolve, porque o pipeline rebaixa do bucket na
+    execução seguinte.
+
+    A chave é o NOME do artefato, então descartar uma captura ruim não cega o
+    pipeline para outras capturas do mesmo modelo de passaporte.
+    """
+    from pipeline.tasks.quarentena import adicionar  # noqa: PLC0415
+
+    nome = Path(artefato).name  # evita path traversal
+    entrada = adicionar(nome, motivo=motivo, origem=origem)
+    return {"sucesso": True, "entrada": entrada}
+
+
+@app.delete("/quarentena/{artefato}")
+def remover_quarentena(artefato: str) -> dict:
+    """
+    Tira um artefato da quarentena (recapturado, ou descarte equivocado) —
+    ele volta a ser considerado nas próximas execuções.
+    """
+    from pipeline.tasks.quarentena import remover  # noqa: PLC0415
+
+    nome = Path(artefato).name
+    removido = remover(nome)
+    if not removido:
+        raise HTTPException(404, f"Artefato não está em quarentena: {nome}")
+    return {"sucesso": True, "artefato": nome}
 
 
 @app.get("/marcas/buscar-ano/{cod}/{tipo}/{subtipo}")
@@ -700,40 +896,103 @@ def _find_canal_file(base_dir: Path, stem: str) -> Optional[Path]:
     return matches[0] if matches else None
 
 
-def _buscar_canal_em_downloads(
-    cod: str, marcador: str, work_dir: Path, prefixo: str
-) -> Optional[Path]:
+def _extrair_canais_do_mesmo_zip(
+    cod: str,
+    work_dir: Path,
+    tipo: Optional[str] = None,
+    subtipo: Optional[str] = None,
+) -> dict:
     """
-    Fallback genérico: quando ainda não existe imagem curada de um canal
-    (Wz/base ou Uv) para o item, busca direto nas capturas brutas da OCI em
-    `DOWNLOADS_DIR/{cod}`, extraindo do primeiro ZIP encontrado o arquivo cujo
-    nome contenha `marcador` (ex: '_Wh_', '_Uv_').
+    Extrai as camadas Wh/Uv/Ir das capturas brutas da OCI em
+    `DOWNLOADS_DIR/{cod}`, garantindo que TODAS venham do MESMO ZIP.
 
-    Best-effort — não garante casar tipo/subtipo exatamente, só o país.
-    Usado tanto para o canal base quanto para o canal UV, quando o documento
-    ainda não foi curado em `marcas_selecionadas_*_ano` (ex: documento novo
-    detectado direto no bucket OCI, via /marcas/gaps-oracle).
+    BUG CORRIGIDO (2026-07): a versão anterior (`_buscar_canal_em_downloads`)
+    era chamada uma vez por canal e, em cada chamada, varria os ZIPs do país e
+    parava no PRIMEIRO que tivesse aquele canal. Como as buscas eram
+    independentes, o Wh podia sair de um ZIP e o Uv de outro — ou seja, de
+    DOCUMENTOS DIFERENTES. O resultado era um PSD com a camada de luz branca
+    de um passaporte e a UV de outro (foi o que apareceu no GIMP no caso
+    `AUS_ICAO_Ak_Err_12_...`: WH sem nenhuma relação com o UV). Além disso, a
+    escolha do ZIP ignorava tipo/subtipo — pegava qualquer captura do país.
+
+    Agora:
+      1. Prioriza ZIPs cujo nome começa com `{cod}_{tipo}_{subtipo}_`, que é a
+         convenção real dos artefatos (ex: `AUS_ICAO_Ak_Err_12_...zip`), então
+         o rascunho corresponde ao documento do card — não a um vizinho.
+      2. Extrai os três canais de um único ZIP. Se o ZIP escolhido não tiver
+         os três, tenta o próximo candidato inteiro em vez de completar com
+         pedaços de outro.
+      3. Nunca mistura camadas de ZIPs diferentes. Se nenhum ZIP tiver os três
+         canais, devolve o melhor ZIP parcial encontrado — e o portão de
+         qualidade (`qualidade_camadas`) reprova por camada ausente, com
+         motivo explícito, em vez de gerar um PSD silenciosamente errado.
+
+    Returns:
+        {"Wh": Path|None, "Uv": Path|None, "Ir": Path|None,
+         "zip": str|None, "casou_tipo_subtipo": bool}
     """
+    from pipeline.tasks.validation_tasks import classificar_canal  # noqa: PLC0415
+
+    vazio = {"Wh": None, "Uv": None, "Ir": None, "zip": None, "casou_tipo_subtipo": False}
     pasta_pais = DOWNLOADS_DIR / cod.upper()
     if not pasta_pais.exists():
-        return None
-    for zip_path in sorted(pasta_pais.rglob("*.zip")):
+        return vazio
+
+    zips = sorted(pasta_pais.rglob("*.zip"))
+    if not zips:
+        return vazio
+
+    # Ordena candidatos: os que casam país+tipo+subtipo primeiro.
+    prefixo_exato = None
+    if tipo and subtipo:
+        prefixo_exato = f"{cod}_{tipo}_{subtipo}_".upper()
+    casam = [z for z in zips if prefixo_exato and z.name.upper().startswith(prefixo_exato)]
+    resto = [z for z in zips if z not in casam]
+    candidatos = [(z, True) for z in casam] + [(z, False) for z in resto]
+
+    melhor = vazio
+    for zip_path, casou in candidatos:
         try:
             with zipfile.ZipFile(zip_path) as zf:
+                encontrados: dict = {}
                 for name in zf.namelist():
                     bname = Path(name).name
-                    if marcador in bname and bname.lower().endswith(".bmp"):
-                        destino = work_dir / f"{prefixo}_{cod.upper()}_{bname}"
-                        destino.write_bytes(zf.read(name))
-                        return destino
+                    if not bname.lower().endswith(".bmp"):
+                        continue
+                    canal = classificar_canal(bname)
+                    # Primeiro arquivo de cada canal dentro deste ZIP.
+                    if canal and canal not in encontrados:
+                        encontrados[canal] = (name, bname)
+
+                if not encontrados:
+                    continue
+
+                atual = {
+                    "zip": zip_path.name,
+                    "casou_tipo_subtipo": casou,
+                    "Wh": None, "Uv": None, "Ir": None,
+                }
+                completo = all(c in encontrados for c in ("Wh", "Uv", "Ir"))
+                # Só materializa em disco quando vale a pena (ZIP completo, ou
+                # melhor parcial que o já guardado) — evita escrever BMPs de
+                # dezenas de ZIPs descartados.
+                parciais_atual = len(encontrados)
+                parciais_melhor = sum(1 for c in ("Wh", "Uv", "Ir") if melhor.get(c))
+                if not completo and parciais_atual <= parciais_melhor:
+                    continue
+
+                for canal, (name, bname) in encontrados.items():
+                    destino = work_dir / f"{canal.lower()}_{cod.upper()}_{bname}"
+                    destino.write_bytes(zf.read(name))
+                    atual[canal] = destino
+
+                melhor = atual
+                if completo:
+                    return melhor
         except Exception:
             continue
-    return None
 
-
-def _buscar_base_em_downloads(cod: str, work_dir: Path) -> Optional[Path]:
-    """Fallback: busca o canal base (Wh) direto em DOWNLOADS_DIR/{cod}."""
-    return _buscar_canal_em_downloads(cod, "_Wh_", work_dir, "base")
+    return melhor
 
 
 @app.post("/marcas/gerar-rascunho/{filename}")
@@ -749,7 +1008,10 @@ def gerar_rascunho_psd_endpoint(filename: str) -> dict:
     import tempfile  # noqa: PLC0415
 
     from pipeline.config import ANOTACAO_DIR  # noqa: PLC0415
-    from pipeline.tasks.annotation_tasks import gerar_rascunho_psd  # noqa: PLC0415
+    from pipeline.tasks.annotation_tasks import (  # noqa: PLC0415
+        QualidadeInsuficienteError,
+        gerar_rascunho_psd,
+    )
 
     safe = Path(filename).name  # evita path traversal
     uv_path = MARCAS_UV_DIR / safe
@@ -765,23 +1027,34 @@ def gerar_rascunho_psd_endpoint(filename: str) -> dict:
     work_dir = Path(tempfile.mkdtemp(prefix="akp_rascunho_"))
     cod = meta.get("cod", stem.split("_")[0])
 
-    # UV: se o arquivo não existe na pasta curada (ex: documento novo vindo
-    # direto do bucket OCI via /marcas/gaps-oracle, ainda sem curadoria em
-    # marcas_selecionadas_uv_ano), tenta extrair direto de DOWNLOADS_DIR.
+    # Se qualquer canal estiver faltando na curadoria, extrai o que falta das
+    # capturas brutas da OCI — mas TODOS do mesmo ZIP, casando tipo/subtipo
+    # (ver `_extrair_canais_do_mesmo_zip`). Antes cada canal era buscado
+    # separadamente, o que podia juntar camadas de documentos diferentes.
     uv_origem = "uv_curado"
+    ir_origem = "ir_curado" if ir_path else "ausente"
+    brutos: dict = {}
+    if not uv_path.exists() or not wz_path or not ir_path:
+        brutos = _extrair_canais_do_mesmo_zip(
+            cod, work_dir, tipo=meta.get("tipo"), subtipo=meta.get("subtipo")
+        )
+
     if not uv_path.exists():
-        uv_path_fallback = _buscar_canal_em_downloads(cod, "_Uv_", work_dir, "uv")
-        if not uv_path_fallback:
+        if not brutos.get("Uv"):
             raise HTTPException(
                 404,
                 f"Arquivo UV não encontrado (nem em {MARCAS_UV_DIR}, nem em DOWNLOADS_DIR): {safe}",
             )
-        uv_path = uv_path_fallback
+        uv_path = brutos["Uv"]
         uv_origem = "downloads_oci"
 
     if not wz_path:
-        wz_path = _buscar_base_em_downloads(cod, work_dir)
+        wz_path = brutos.get("Wh")
         base_origem = "downloads_oci"
+
+    if not ir_path:
+        ir_path = brutos.get("Ir")
+        ir_origem = "downloads_oci" if ir_path else "ausente"
 
     if not wz_path:
         raise HTTPException(
@@ -799,9 +1072,47 @@ def gerar_rascunho_psd_endpoint(filename: str) -> dict:
             out_dir=ANOTACAO_DIR,
             tmp_dir=work_dir,
         )
+    except QualidadeInsuficienteError as exc:
+        # 422: o pedido faz sentido, mas o material não tem qualidade para
+        # anotação. Devolve os motivos para o n8n registrar no card em vez de
+        # virar um 500 genérico — a ação aqui é recapturar/descartar, não
+        # tentar de novo.
+        from pipeline.config import QUARENTENA_AUTOMATICA  # noqa: PLC0415
+
+        quarentenado = False
+        if QUARENTENA_AUTOMATICA and brutos.get("zip"):
+            from pipeline.tasks.quarentena import MOTIVO_QUALIDADE, adicionar  # noqa: PLC0415
+
+            adicionar(
+                brutos["zip"],
+                motivo=MOTIVO_QUALIDADE,
+                detalhes=exc.resultado.problemas,
+                origem="portao_qualidade",
+            )
+            quarentenado = True
+
+        raise HTTPException(
+            422,
+            {
+                "erro": "qualidade_insuficiente",
+                "grupo": stem,
+                "problemas": exc.resultado.problemas,
+                "avisos": exc.resultado.avisos,
+                "metricas": {c: m.resumo() for c, m in exc.resultado.metricas.items()},
+                "zip_origem": brutos.get("zip"),
+                "quarentenado": quarentenado,
+                # Quando não houve quarentena automática, este é o comando para
+                # descartar de vez, se o dev confirmar que a captura é ruim.
+                "para_descartar": (
+                    f"POST /quarentena/{brutos['zip']}" if brutos.get("zip") and not quarentenado
+                    else None
+                ),
+            },
+        ) from exc
     except Exception as exc:
         raise HTTPException(500, f"Falha ao gerar rascunho para '{stem}': {exc}") from exc
 
+    qualidade = getattr(gerar_rascunho_psd, "ultima_qualidade", None)
     return {
         "sucesso": True,
         "filename": safe,
@@ -809,6 +1120,12 @@ def gerar_rascunho_psd_endpoint(filename: str) -> dict:
         "tinha_ir": ir_path is not None,
         "origem_base": base_origem,
         "origem_uv": uv_origem,
+        "origem_ir": ir_origem,
+        # Rastreabilidade do pareamento: de qual ZIP as camadas brutas saíram e
+        # se ele realmente casava tipo/subtipo do documento do card.
+        "zip_origem": brutos.get("zip"),
+        "zip_casou_tipo_subtipo": brutos.get("casou_tipo_subtipo"),
+        "qualidade_avisos": qualidade.avisos if qualidade else [],
     }
 
 
@@ -1023,6 +1340,94 @@ def anexar_zip_jira(issue_key: str, cod: str) -> dict:
     filename = f"{cod.upper()}_marcas.zip"
     _anexar_arquivo_jira(issue_key, filename, conteudo, "application/zip")
     return {"issue_key": issue_key, "cod": cod.upper(), "anexado": True, "filename": filename}
+
+
+@app.post("/jira/anexar-evidencia/{issue_key}/{cod}")
+def anexar_evidencia_jira(issue_key: str, cod: str) -> dict:
+    """
+    Anexa ao card as EVIDÊNCIAS da fonte externa: o print da página do modelo
+    no EdisonTD/PRADO e um resumo em texto com a URL verificável.
+
+    POR QUE EXISTE
+    --------------
+    Requisito trazido pela Polícia Federal (2026-07-30): o card precisa
+    comprovar que a informação é real e auditável, não uma afirmação da
+    automação. Num sistema que alimenta identificação de passaporte em
+    fronteira, "a IA classificou como modelo novo" não é suficiente — quem
+    recebe precisa poder verificar a origem.
+
+    O print é essencial e não apenas o link: sites mudam, saem do ar e
+    reorganizam URLs. A captura registra o que a automação viu e quando,
+    preservando a evidência mesmo que a fonte mude depois.
+
+    Anexa o que existir; não falha se não houver print (o card ainda tem a URL
+    no corpo). Idempotente do ponto de vista do Jira — reanexar cria uma nova
+    versão do anexo, não quebra.
+    """
+    from pipeline.config import EVIDENCIAS_DIR  # noqa: PLC0415
+
+    cod_upper = cod.upper()
+    sugestoes = _anos_sugeridos_por_pais()
+    sug = sugestoes.get(cod_upper)
+
+    if not sug:
+        return {
+            "issue_key": issue_key,
+            "cod": cod_upper,
+            "anexado": False,
+            "motivo": (
+                "Nenhuma evidência de fonte externa para este país — o ano não "
+                "foi encontrado no EdisonTD/PRADO (pode ser país sem modelo "
+                "datado, ou fonte inacessível)."
+            ),
+        }
+
+    anexados: list = []
+
+    # 1) Print da página da fonte.
+    caminho_print = sug.get("print_evidencia")
+    if caminho_print and Path(caminho_print).is_file():
+        dados = Path(caminho_print).read_bytes()
+        nome = f"{cod_upper}_evidencia_{sug.get('fonte', 'fonte')}.png"
+        _anexar_arquivo_jira(issue_key, nome, dados, "image/png")
+        anexados.append(nome)
+
+    # 2) Resumo em texto — legível sem abrir imagem, e serve de registro
+    #    permanente da procedência caso o anexo de imagem se perca.
+    resumo = (
+        "EVIDÊNCIA DE FONTE EXTERNA\n"
+        "==========================\n\n"
+        f"País (Alpha-3)   : {cod_upper}\n"
+        f"Fonte            : {sug.get('fonte')}\n"
+        f"Modelo de referência: {sug.get('modelo')}\n"
+        f"Ano de referência: {sug.get('ano')}\n"
+        f"URL verificável  : {sug.get('url_fonte')}\n"
+        f"Verificado em    : {sug.get('verificado_em')}\n\n"
+        "COMO INTERPRETAR\n"
+        "----------------\n"
+        "O ano acima é o do PASSAPORTE MAIS RECENTE catalogado para este país\n"
+        "na fonte oficial indicada. É uma REFERÊNCIA, não leitura direta do\n"
+        "documento capturado no bucket — a fonte externa identifica modelos\n"
+        "por numeração própria, sem correspondência direta com o subtipo do\n"
+        "nosso banco. O ano definitivo deve ser confirmado na anotação.\n\n"
+        "Esta é a mesma heurística usada na análise manual: abrir o país na\n"
+        "fonte e tomar o modelo mais recente como referência.\n"
+    )
+    nome_resumo = f"{cod_upper}_evidencia_procedencia.txt"
+    _anexar_arquivo_jira(
+        issue_key, nome_resumo, resumo.encode("utf-8"), "text/plain; charset=utf-8"
+    )
+    anexados.append(nome_resumo)
+
+    return {
+        "issue_key": issue_key,
+        "cod": cod_upper,
+        "anexado": True,
+        "arquivos": anexados,
+        "url_fonte": sug.get("url_fonte"),
+        "print_disponivel": bool(caminho_print and Path(caminho_print).is_file()),
+        "evidencias_dir": str(EVIDENCIAS_DIR),
+    }
 
 
 @app.post("/anotacao/registrar-mapa/{issue_key}/{filename}")

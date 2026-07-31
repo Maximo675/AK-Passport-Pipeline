@@ -16,6 +16,7 @@ Fluxo:
 from __future__ import annotations
 
 import io
+import logging
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,26 @@ from typing import Dict, Optional, Union
 import cv2
 import numpy as np
 
-from pipeline.config import GIMP_EXE
+_log = logging.getLogger(__name__)
+
+from pipeline.config import GIMP_EXE, QUALIDADE_BLOQUEAR
+from pipeline.tasks.qualidade_camadas import ResultadoQualidade, avaliar_camadas
+
+
+class QualidadeInsuficienteError(RuntimeError):
+    """
+    Levantada quando o portão de qualidade reprova as camadas antes de montar
+    o PSD (ver pipeline/tasks/qualidade_camadas.py). Carrega o resultado
+    completo para que quem chamou possa registrar os motivos no card do Jira /
+    na lista de descartados, em vez de só logar uma mensagem genérica.
+    """
+
+    def __init__(self, nome_grupo: str, resultado: ResultadoQualidade):
+        self.nome_grupo = nome_grupo
+        self.resultado = resultado
+        super().__init__(
+            f"qualidade insuficiente em '{nome_grupo}': {'; '.join(resultado.problemas)}"
+        )
 
 # ─── MÁSCARA DE RASCUNHO (OpenCV) ────────────────────────────────────────────
 
@@ -144,12 +164,43 @@ def gerar_rascunho_psd(
 
     O dev finaliza manualmente no GIMP (ajusta a camada de marcas, renomeia
     para a convenção final de arquivo/camadas antes de enviar ao Jira).
+
+    Antes de montar o PSD, as camadas passam pelo portão de qualidade
+    (`qualidade_camadas.avaliar_camadas`): as três camadas (Wh/Uv/Ir) precisam
+    existir, ser legíveis, ter as mesmas dimensões, não estar estouradas e
+    produzir uma máscara de marcas não-degenerada. Reprovado → levanta
+    `QualidadeInsuficienteError` sem gerar PSD (a menos que
+    AKP_QUALIDADE_BLOQUEAR=false, modo observação).
+
+    Retorna o caminho do PSD gerado. O resultado da avaliação de qualidade fica
+    acessível em `gerar_rascunho_psd.ultima_qualidade` para quem precisar
+    anexar as métricas/avisos ao card do Jira.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tmp_dir) if tmp_dir else out_dir
 
+    # A máscara é gerada ANTES da avaliação de propósito: a fração de área que
+    # ela cobre é justamente um dos sinais de qualidade mais úteis (máscara
+    # gigante = UV sem informação aproveitável).
     mask_path = work_dir / f"{nome_grupo}_mascara_draft.png"
     gerar_mascara_uv_draft(uv_path, mask_path)
+
+    qualidade = avaliar_camadas(
+        {"Wh": wh_path, "Uv": uv_path, "Ir": ir_path},
+        mascara_path=mask_path,
+    )
+    gerar_rascunho_psd.ultima_qualidade = qualidade
+
+    if not qualidade.aprovado:
+        if QUALIDADE_BLOQUEAR:
+            raise QualidadeInsuficienteError(nome_grupo, qualidade)
+        _log.warning(
+            "[ANOTACAO] %s — qualidade reprovada, mas AKP_QUALIDADE_BLOQUEAR=false; "
+            "gerando rascunho mesmo assim: %s",
+            nome_grupo, qualidade.resumo(),
+        )
+    elif qualidade.avisos:
+        _log.info("[ANOTACAO] %s — %s", nome_grupo, qualidade.resumo())
 
     layers: list[tuple[Path, str]] = [(uv_path, "REF_UV")]
     if ir_path:
@@ -181,7 +232,11 @@ def processar_zip_para_rascunhos(
     rascunho por grupo.
 
     Retorna um dict `{grupo: Path}` para sucessos e `{grupo: "erro: ..."}`
-    para falhas (grupo sem canal Wh/Uv obrigatório, ou erro no GIMP).
+    para falhas (grupo sem alguma das três camadas obrigatórias, reprovado no
+    portão de qualidade, ou erro no GIMP).
+
+    As TRÊS camadas (Wh/Uv/Ir) são obrigatórias — antes o Ir era opcional, o
+    que permitia entregar ao dev um PSD sem a referência de infravermelho.
     """
     work_dir = Path(tmp_dir) if tmp_dir else Path(tempfile.mkdtemp(prefix="akp_anotacao_"))
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -203,19 +258,28 @@ def processar_zip_para_rascunhos(
 
     resultados: Dict[str, Union[Path, str]] = {}
     for grupo, canais in grupos.items():
-        if "Wh" not in canais or "Uv" not in canais:
-            resultados[grupo] = "erro: faltam canais Wh/Uv obrigatórios"
+        faltando = [c for c in ("Wh", "Uv", "Ir") if c not in canais]
+        if faltando:
+            resultados[grupo] = (
+                f"erro: faltam camadas obrigatórias {faltando} "
+                "(as três — Wh, Uv e Ir — são exigidas)"
+            )
             continue
         try:
             resultados[grupo] = gerar_rascunho_psd(
                 nome_grupo=grupo,
                 wh_path=canais["Wh"],
                 uv_path=canais["Uv"],
-                ir_path=canais.get("Ir"),
+                ir_path=canais["Ir"],
                 out_dir=out_dir,
                 tmp_dir=work_dir,
                 gimp_timeout=gimp_timeout,
             )
+        except QualidadeInsuficienteError as exc:
+            # Reprovado no portão de qualidade — distinguido dos erros técnicos
+            # porque a ação é diferente: não é pra tentar de novo, é pra
+            # recapturar o documento (ou descartá-lo).
+            resultados[grupo] = f"erro: qualidade insuficiente — {'; '.join(exc.resultado.problemas)}"
         except Exception as exc:
             resultados[grupo] = f"erro: {exc}"
 

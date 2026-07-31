@@ -648,6 +648,8 @@ def pre_filtrar_candidatos_novos(
     contra o banco local e o Jira, ANTES de gastar download + IA com eles.
 
     Ordem de checagem (do mais barato pro mais caro):
+      0. Descarta artefatos em quarentena (capturas já julgadas
+         inaproveitáveis — ver `pipeline/tasks/quarentena.py`).
       1. Extrai (country, type, subtype) direto do nome do artefato — sem I/O.
       2. Compara contra o passport.db local — leitura SQL rápida.
       3. Para o que sobrou, consulta o Jira por país (1 chamada por país,
@@ -657,12 +659,24 @@ def pre_filtrar_candidatos_novos(
 
     Retorna:
         {
-            "para_baixar": [...],        # nomes que sobreviveram aos 2 filtros
+            "para_baixar": [...],        # nomes que sobreviveram aos filtros
             "ja_no_banco": [...],        # nomes cujo (país,tipo,subtipo) já está treinado
             "ja_tem_card_jira": [...],   # nomes cujo país já tem card Jira aberto
+            "em_quarentena": [...],      # nomes descartados permanentemente
         }
     """
     logger = get_run_logger()
+
+    # ── 0. Quarentena: capturas descartadas não voltam pro lote ───────────
+    from pipeline.tasks.quarentena import filtrar as _filtrar_quarentena
+
+    separado = _filtrar_quarentena(nomes)
+    em_quarentena = separado["em_quarentena"]
+    if em_quarentena:
+        logger.info(
+            "[Pré-filtro] %d artefato(s) em quarentena fora do lote.", len(em_quarentena)
+        )
+    nomes = separado["liberados"]
 
     # ── 1. Agrupa nomes por (country, type, subtype), sem baixar nada ─────
     combo_para_nomes: dict[tuple[str, str, str], List[str]] = {}
@@ -675,7 +689,12 @@ def pre_filtrar_candidatos_novos(
 
     if not combo_para_nomes:
         logger.info("[Pré-filtro] Nenhum nome reconhecido no padrão esperado.")
-        return {"para_baixar": [], "ja_no_banco": [], "ja_tem_card_jira": []}
+        return {
+            "para_baixar": [],
+            "ja_no_banco": [],
+            "ja_tem_card_jira": [],
+            "em_quarentena": em_quarentena,
+        }
 
     # ── 2. Filtra contra o banco local (rápido, 1 query) ───────────────────
     docs_no_db: set = set()
@@ -714,14 +733,16 @@ def pre_filtrar_candidatos_novos(
             para_baixar.extend(lista_nomes)
 
     logger.info(
-        "[Pré-filtro] RESULTADO: %d para baixar | %d já no banco | %d já com card Jira aberto.",
-        len(para_baixar), len(ja_no_banco), len(ja_tem_card_jira),
+        "[Pré-filtro] RESULTADO: %d para baixar | %d já no banco | "
+        "%d já com card Jira aberto | %d em quarentena.",
+        len(para_baixar), len(ja_no_banco), len(ja_tem_card_jira), len(em_quarentena),
     )
 
     return {
         "para_baixar": para_baixar,
         "ja_no_banco": ja_no_banco,
         "ja_tem_card_jira": ja_tem_card_jira,
+        "em_quarentena": em_quarentena,
     }
 
 

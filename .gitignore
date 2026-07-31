@@ -34,6 +34,14 @@ dist/
 venv/
 env/venv/
 
+# Perfil persistente do navegador usado nas consultas ao PRADO
+# (scripts/autenticar_prado.py). Contém cookies de sessão — nunca commitar.
+.perfil_prado/
+
+# Prints de evidência capturados das fontes externas (EdisonTD/PRADO) para
+# anexar aos cards do Jira. São artefatos de execução, não código.
+evidencias/
+
 # ─── Node / dashboard-ui ──────────────────────────────────────────────────────
 dashboard-ui/node_modules/
 dashboard-ui/dist/

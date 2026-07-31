@@ -113,6 +113,91 @@ LIST_DOWNLOAD         = LISTS_DIR / "lista_download.txt"
 # Artefatos pulados por não ter as 3 camadas obrigatórias (Wh/Uv/Ir), detectado
 # remotamente (via range-GET no ZIP) ANTES de baixar o arquivo inteiro.
 LIST_SEM_CAMADAS      = LISTS_DIR / "artefatos_sem_camadas.txt"
+# Artefatos DESCARTADOS de forma permanente (ver pipeline/tasks/quarentena.py).
+# JSON (não .txt) porque cada entrada guarda motivo, origem e data — sem isso,
+# "jogar fora" não funciona: o artefato voltaria a ser baixado, reanalisado e
+# vira card novo no Jira em toda execução.
+LIST_QUARENTENA       = LISTS_DIR / "artefatos_quarentena.json"
+
+# ─── PORTÃO DE QUALIDADE DAS CAMADAS (Wh/Uv/Ir) ──────────────────────────────
+# Usados por pipeline/tasks/qualidade_camadas.py para reprovar capturas
+# ilegíveis ANTES de gerar rascunho de PSD e criar card no Jira — evita mandar
+# o dev que vai treinar o modelo perder tempo com documento que nunca teve
+# chance. Valores calibráveis por ambiente; os defaults são conservadores
+# (preferem deixar passar um duvidoso a reprovar um documento bom).
+#
+# Desvio padrão mínimo dos tons de cinza (0-255), POR CANAL.
+#
+# CALIBRADO COM DADOS REAIS (2026-07-30, amostra de 40 modelos novos do bucket
+# via scripts/calibrar_portao_qualidade.py). O primeiro palpite foi um limite
+# único de 8.0 para os três canais, e ele reprovava 85% da base — porque está
+# ACIMA da mediana do canal UV. Distribuição medida:
+#
+#   canal   min     p10     mediana   p90     max
+#   Wh      36.1    40.6    45.3      53.2    57.7
+#   Ir      48.0    50.3    57.7      69.6    77.1
+#   Uv       3.2     3.5     5.1      12.4    23.9   ← ordem de magnitude menor
+#
+# Não é defeito das capturas UV: uma imagem UV boa é majoritariamente escura
+# com marcas fluorescentes ESPARSAS — desvio padrão baixo é a assinatura
+# esperada de uma captura UV correta, ao contrário de Wh/Ir, que são fotos
+# normais de alto contraste. Aplicar o mesmo limite aos três canais foi um
+# erro de premissa.
+#
+# Os limites abaixo ficam abaixo do MÍNIMO observado em cada canal: servem
+# para pegar imagem genuinamente chapada (uniforme, sem informação nenhuma),
+# não para julgar qualidade fotográfica.
+QUALIDADE_CONTRASTE_MIN_POR_CANAL: dict = {
+    "Wh": float(os.environ.get("AKP_QUALIDADE_CONTRASTE_MIN_WH", "10")),
+    "Uv": float(os.environ.get("AKP_QUALIDADE_CONTRASTE_MIN_UV", "1.5")),
+    "Ir": float(os.environ.get("AKP_QUALIDADE_CONTRASTE_MIN_IR", "10")),
+}
+# Mantido para canais fora do trio conhecido / compatibilidade.
+QUALIDADE_CONTRASTE_MIN: float = float(os.environ.get("AKP_QUALIDADE_CONTRASTE_MIN", "1.5"))
+# Fração máxima de pixels grudados nos extremos (0 ou 255). Acima disso a
+# captura está estourada/subexposta demais para anotar com confiança.
+QUALIDADE_SATURACAO_MAX: float = float(os.environ.get("AKP_QUALIDADE_SATURACAO_MAX", "0.60"))
+# Fração máxima da imagem que a máscara de marcas (Otsu) pode cobrir.
+#
+# Distribuição medida na mesma amostra de 40 (2026-07-30):
+#   min=0.001  p10=0.003  mediana=0.029  p90=0.429  max=0.559
+#
+# Distribuição claramente bimodal: a maioria é esparsa (mediana ~3%, como
+# esperado de marcas UV reais), mas existe um grupo em 40-56%. O limite de
+# 0.35 fica entre os dois grupos, o que é o lugar defensável.
+#
+# RESSALVA IMPORTANTE, ainda não resolvida: não temos verdade de campo dizendo
+# que os documentos do grupo de cima são inaproveitáveis. O Otsu força uma
+# separação bimodal mesmo quando a imagem não tem duas populações — então uma
+# máscara gigante pode indicar tanto "UV estourado" quanto "UV legítimo com
+# marcas fracas". Enquanto isso não for verificado com documentos rotulados à
+# mão, este critério fica como AVISO, não reprovação (ver
+# QUALIDADE_MASCARA_BLOQUEIA abaixo) — errar reprovando documento bom é o erro
+# mais caro aqui.
+QUALIDADE_MASCARA_FRACAO_MAX: float = float(
+    os.environ.get("AKP_QUALIDADE_MASCARA_FRACAO_MAX", "0.35")
+)
+# Se False, máscara degenerada só gera aviso (vai pro card do Jira como
+# observação) em vez de bloquear a geração do rascunho.
+QUALIDADE_MASCARA_BLOQUEIA: bool = (
+    os.environ.get("AKP_QUALIDADE_MASCARA_BLOQUEIA", "false").lower() == "true"
+)
+# Se False, o portão de qualidade só REGISTRA os problemas (log/retorno) sem
+# bloquear a geração do rascunho — útil pra rodar em modo observação e calibrar
+# os limites acima com dados reais antes de começar a reprovar de verdade.
+QUALIDADE_BLOQUEAR: bool = os.environ.get("AKP_QUALIDADE_BLOQUEAR", "true").lower() == "true"
+# Se True, reprovar no portão de qualidade também coloca o artefato de origem
+# em QUARENTENA permanente (ver pipeline/tasks/quarentena.py).
+#
+# Default FALSE de propósito. Quarentena automática é a direção perigosa de
+# errar: um falso positivo esconde um documento para sempre, sem ninguém
+# perceber — o oposto do objetivo de cobrir todos os países. Reprovar já é
+# suficiente para não gerar rascunho/card; o descarte permanente fica como
+# decisão explícita (via POST /quarentena/{artefato}) até os limites acima
+# estarem calibrados com dados reais.
+QUARENTENA_AUTOMATICA: bool = (
+    os.environ.get("AKP_QUARENTENA_AUTOMATICA", "false").lower() == "true"
+)
 
 # ─── FILTROS PADRÃO ───────────────────────────────────────────────────────────
 ERROS_PADRAO = ["11", "12", "13", "14", "15", "16", "17"]
@@ -208,6 +293,24 @@ PRADO_AUTO_ENRIQUECER: bool = os.environ.get("AKP_PRADO_AUTO_ENRIQUECER", "true"
 # xfail em tests/test_prado_edisontd_smoke.py para o registro completo.
 PRADO_HEADLESS: bool = os.environ.get("AKP_PRADO_HEADLESS", "true").lower() == "true"
 
+# Diretório de perfil persistente do navegador usado nas consultas ao PRADO.
+#
+# Existe para contornar o bot-check: em vez de tentar disfarçar a automação
+# (tentado e falhou — headless, headed e Chrome real, todos bloqueados), a
+# ideia é passar a verificação UMA VEZ manualmente e reaproveitar a sessão.
+# Com `launch_persistent_context`, cookies e localStorage sobrevivem entre
+# execuções, então o pipeline entra já verificado.
+#
+# Fluxo: rodar `python scripts/autenticar_prado.py` uma vez (abre janela
+# visível, você resolve o desafio), e as execuções seguintes reaproveitam.
+# Se o diretório não existir, o comportamento é o antigo (contexto novo a
+# cada execução) — nada quebra, só continua bloqueado.
+#
+# NÃO commitar este diretório: contém cookies de sessão.
+PRADO_USER_DATA_DIR: Path = Path(
+    os.environ.get("AKP_PRADO_USER_DATA_DIR", PROJECT_DIR / ".perfil_prado")
+)
+
 # Países com cobertura no PRADO: UE + EEA + Schengen + candidatos + parceiros
 # bilaterais confirmados. Países FORA deste conjunto são roteados para EdisonTD.
 PAISES_PRADO: frozenset = frozenset({
@@ -241,6 +344,41 @@ EDISON_COUNTRY_URL: str = "https://www.edisontd.nl/country-browser/"
 # Template de URL para a página de documentos de um país específico.
 # {country_id} é o ID numérico descoberto automaticamente via EDISON_COUNTRY_URL.
 EDISON_DOC_URL: str = "https://www.edisontd.nl/document-type-browser/{country_id}"
+
+# Se True, abre a página de detalhe de CADA modelo para extrair o ano.
+#
+# POR QUE ISSO EXISTE (descoberto 2026-07-30): a listagem do EdisonTD não tem
+# o ano. Os links dos modelos envolvem a miniatura da imagem, então o texto do
+# link vem vazio — e os 335 documentos coletados saíam todos com
+# `ano_inicio: null`, fazendo TODOS os cards do Jira serem criados com "(ND)".
+# O ano fica na página individual, no campo "Model:" (ex: "003 - Model 2025").
+#
+# Custo: 1 requisição extra por documento (≈335 na primeira execução completa;
+# quase zero depois, por causa do cache por país). Desligue se precisar de uma
+# execução rápida e o ano não importar naquele momento.
+EDISON_BUSCAR_ANO_DETALHE: bool = (
+    os.environ.get("AKP_EDISON_BUSCAR_ANO_DETALHE", "true").lower() == "true"
+)
+# Pausa entre páginas de detalhe do mesmo país. Menor que o atraso entre
+# países (são requisições ao mesmo host já autenticado na sessão), mas não
+# zero — evita rajada de centenas de acessos seguidos.
+EDISON_ATRASO_DETALHE_S: float = float(
+    os.environ.get("AKP_EDISON_ATRASO_DETALHE_S", "0.5")
+)
+# Captura print da página de detalhe como evidência anexável ao card.
+#
+# Requisito trazido pela Polícia Federal (2026-07-30): o card precisa
+# COMPROVAR que a informação é verdadeira e verificável — links, prints, tudo
+# que permita auditar. Não basta a automação afirmar "modelo novo confirmado";
+# quem recebe precisa poder checar a fonte. E o print protege contra o site
+# mudar ou sair do ar depois: fica o registro do que foi visto e quando.
+EDISON_CAPTURAR_EVIDENCIA: bool = (
+    os.environ.get("AKP_EDISON_CAPTURAR_EVIDENCIA", "true").lower() == "true"
+)
+# Onde ficam os prints de evidência (um por modelo consultado).
+EVIDENCIAS_DIR: Path = Path(
+    os.environ.get("AKP_EVIDENCIAS_DIR", PROJECT_DIR / "evidencias")
+)
 
 # ─── CONSULTA IA WEB (3º nível — fallback quando PRADO/EdisonTD/OCR falham) ──
 # Usado só depois que PRADO, EdisonTD (nível país) ou o OCR do próprio
@@ -330,7 +468,7 @@ DISCO_MINIMO_GB_AVISAR  = float(os.environ.get("AKP_DISCO_MINIMO_GB_AVISAR", "20
 # para limpeza automática (ver `oci_tasks.limpar_downloads_antigos`). Só ZIPs
 # já validados ficam ali (inválidos são removidos na hora por `validar_zips`)
 # — o prazo existe pra dar tempo do dev gerar/curar o rascunho de anotação
-# (`_buscar_canal_em_downloads` em pipeline/api/server.py lê o ZIP bruto
+# (`_extrair_canais_do_mesmo_zip` em pipeline/api/server.py lê o ZIP bruto
 # quando o documento ainda não foi curado em marcas_selecionadas_*_ano)
 # antes do arquivo bruto ser descartado.
 DOWNLOADS_RETENCAO_DIAS = int(os.environ.get("AKP_DOWNLOADS_RETENCAO_DIAS", "7"))

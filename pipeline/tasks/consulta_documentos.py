@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from prefect import get_run_logger, task
+from prefect.cache_policies import NO_CACHE
 
 from pipeline.config import PATH_PRADO_CACHE, PRADO_HEADLESS
 
@@ -97,36 +98,64 @@ def _playwright_disponivel() -> bool:
         return False
 
 
-def _launch_browser(pw, headless: bool):
-    """
-    Lança o navegador pro PRADO.
+_CONTEXTO_KWARGS = dict(
+    user_agent=(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    locale="pt-BR",
+)
 
-    Confirmado ao vivo (2026-07): o bot-check do PRADO (GSC Managed Website)
-    trava em loop infinito de "verificando se você é humano" mesmo com
-    Chromium NÃO-headless (janela visível) + stealth patches — ou seja, não
-    é (só) detecção de headless. A diferença real observada é que um Chrome
-    de verdade (build oficial da Google, mesmo controlado por automação via
-    extensão) passa em ~5s, enquanto o Chromium open-source que o Playwright
-    baixa por padrão (`playwright install chromium`) nunca passa. Bot-checks
-    corporativos costumam distinguir os dois via client hints
-    (`navigator.userAgentData.brands` não inclui "Google Chrome" no
-    Chromium puro) e outros sinais de build.
 
-    Por isso tentamos `channel="chrome"` primeiro (usa o Chrome de verdade
-    já instalado na máquina, se houver — pode exigir rodar uma vez
-    `playwright install chrome`). Se não estiver disponível, cai pro
-    Chromium padrão como antes (mesmo sabendo que pode não passar no PRADO).
+def _abrir_contexto(pw, headless: bool):
     """
-    try:
-        return pw.chromium.launch(headless=headless, channel="chrome", args=_STEALTH_ARGS)
-    except Exception as exc:
-        _log.warning(
-            "[PRADO] Chrome (channel='chrome') indisponível (%s) — usando "
-            "Chromium padrão do Playwright. Se o bot-check continuar "
-            "travando, rode: playwright install chrome",
-            exc,
+    Abre um contexto de navegador para o PRADO e devolve `(contexto, fechar)`.
+
+    ESTRATÉGIA (revisada 2026-07-30). O bot-check do PRADO não é contornável
+    por disfarce: foi testado ao vivo com Chromium headless, Chromium com
+    janela visível + stealth patches, e Chrome real (`channel="chrome"`) —
+    todos travam no "Checking your browser". Só passa num Chrome comum
+    controlado manualmente. Ou seja, o alvo da detecção é a automação em si.
+    Insistir em stealth tem retorno decrescente.
+
+    A abordagem que sobra, e que é honesta sobre o problema: passar a
+    verificação UMA VEZ com intervenção humana e REAPROVEITAR a sessão. Para
+    isso usamos `launch_persistent_context` com um diretório de perfil fixo
+    (PRADO_USER_DATA_DIR) — cookies e localStorage persistem em disco entre
+    execuções, então o desafio idealmente não reaparece.
+
+    Se o perfil ainda não existe, cai no comportamento antigo (contexto
+    efêmero). Não melhora nada, mas também não quebra: o pipeline segue
+    tolerando PRADO inacessível (cache/fallback IA-web).
+
+    Returns:
+        (contexto, fechar) — `fechar()` encerra tudo que foi aberto aqui.
+    """
+    from pipeline.config import PRADO_USER_DATA_DIR
+
+    perfil = Path(PRADO_USER_DATA_DIR)
+    if perfil.is_dir():
+        _log.info("[PRADO] Usando perfil persistente: %s", perfil)
+        ctx = pw.chromium.launch_persistent_context(
+            str(perfil),
+            headless=headless,
+            args=_STEALTH_ARGS,
+            **_CONTEXTO_KWARGS,
         )
-        return pw.chromium.launch(headless=headless, args=_STEALTH_ARGS)
+        ctx.add_init_script(_STEALTH_INIT_SCRIPT)
+        return ctx, ctx.close
+
+    _log.warning(
+        "[PRADO] Perfil persistente não encontrado em %s — usando contexto "
+        "efêmero. O bot-check provavelmente vai bloquear. Rode "
+        "`python scripts/autenticar_prado.py` uma vez para criar o perfil.",
+        perfil,
+    )
+    browser = pw.chromium.launch(headless=headless, args=_STEALTH_ARGS)
+    ctx = browser.new_context(**_CONTEXTO_KWARGS)
+    ctx.add_init_script(_STEALTH_INIT_SCRIPT)
+    return ctx, browser.close
 
 
 def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
@@ -164,21 +193,12 @@ def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
     documentos: List[Dict[str, Any]] = []
     _dono_do_navegador = page is None
     _pw = None
-    _browser = None
+    _fechar = None
 
     try:
         if _dono_do_navegador:
             _pw = sync_playwright().start()
-            _browser = _launch_browser(_pw, headless=PRADO_HEADLESS)
-            ctx = _browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                locale="pt-BR",
-            )
-            ctx.add_init_script(_STEALTH_INIT_SCRIPT)
+            ctx, _fechar = _abrir_contexto(_pw, headless=PRADO_HEADLESS)
             page = ctx.new_page()
 
         # ── Passo 1: home do PRADO (passa o bot-check JS do Cloudflare/GSC) ──
@@ -307,8 +327,8 @@ def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
         return None
     finally:
         if _dono_do_navegador:
-            if _browser is not None:
-                _browser.close()
+            if _fechar is not None:
+                _fechar()
             if _pw is not None:
                 _pw.stop()
 
@@ -317,7 +337,21 @@ def _scrape_prado(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
 
 # ─── TASKS PREFECT ────────────────────────────────────────────────────────────
 
-@task(name="consultar_pais_prado", retries=2, retry_delay_seconds=20)
+@task(
+    name="consultar_pais_prado",
+    retries=2,
+    retry_delay_seconds=20,
+    # O parâmetro `page` (Playwright Page, usado no modo em lote — ver
+    # `enriquecer_paises_novos`) não é serializável/hasheável. Sem NO_CACHE,
+    # o Prefect tenta computar uma chave de cache a partir de TODOS os
+    # parâmetros da task (incluindo `page`) e falha com um traceback grande
+    # e assustador toda vez ("Unable to serialize... Page", "cannot pickle
+    # '_WaitHandleFuture'") — inofensivo (ele só desiste de cachear e segue),
+    # mas polui o log real a cada país e mascara erros de verdade.
+    # Cache aqui nunca fez sentido de qualquer forma (o cache real é o JSON
+    # em PATH_PRADO_CACHE, cuidado à parte por _load_cache/_save_cache).
+    cache_policy=NO_CACHE,
+)
 def consultar_pais_prado(
     alpha3: str,
     cache_path: Optional[Path] = None,
@@ -377,6 +411,32 @@ def consultar_pais_prado(
         "atualizado_em": datetime.now(timezone.utc).isoformat(),
         "fonte":         "prado",
     }
+
+    # NÃO cacheia resultado vazio (corrigido 2026-07-30).
+    #
+    # Motivo: os países consultados aqui vêm de PAISES_PRADO, ou seja, são
+    # países que SABEMOS ter cobertura no PRADO. Zero documentos para um deles
+    # não é um fato sobre o país, é sintoma de consulta que não funcionou —
+    # tipicamente o bot-check (ver xfail em tests/test_prado_edisontd_smoke.py),
+    # que devolve a página do desafio sem nenhum link de documento. O scraper
+    # não tem como distinguir isso de "página carregada, país sem documentos",
+    # então retorna [] em ambos os casos.
+    #
+    # Cachear esse [] transformava uma falha temporária em permanente: na
+    # execução de 2026-07-29 os 31 países europeus foram gravados com 0
+    # documentos e, nas execuções seguintes, nunca mais eram consultados —
+    # a cobertura europeia ficava zerada para sempre, mesmo que o PRADO
+    # voltasse a responder. Agora um resultado vazio é tratado como
+    # inconclusivo: não persiste, e a próxima execução tenta de novo.
+    if not documentos:
+        logger.warning(
+            "[PRADO] %s — 0 documento(s). NÃO cacheado: país com cobertura "
+            "conhecida no PRADO não deveria vir vazio, então isso é tratado "
+            "como consulta inconclusiva (provável bot-check) e será tentado "
+            "de novo na próxima execução.",
+            alpha3,
+        )
+        return entrada
 
     cache[alpha3] = entrada
     _save_cache(cache_path, cache)
@@ -443,23 +503,14 @@ def enriquecer_paises_novos(
     # pagar o custo (nem o risco) de abrir um Chromium.
     algum_precisa_rede = any(_precisa_rede(a) for a in paises_novos)
     pw = None
-    browser = None
+    fechar = None
     ctx = None
 
     if algum_precisa_rede and _playwright_disponivel():
         from playwright.sync_api import sync_playwright
 
         pw = sync_playwright().start()
-        browser = _launch_browser(pw, headless=PRADO_HEADLESS)
-        ctx = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
-            locale="pt-BR",
-        )
-        ctx.add_init_script(_STEALTH_INIT_SCRIPT)
+        ctx, fechar = _abrir_contexto(pw, headless=PRADO_HEADLESS)
 
     try:
         for i, alpha3 in enumerate(paises_novos, 1):
@@ -495,8 +546,8 @@ def enriquecer_paises_novos(
             if precisa_rede and i < total and atraso_entre_paises_s > 0:
                 time.sleep(atraso_entre_paises_s + random.uniform(0, 1.0))
     finally:
-        if browser is not None:
-            browser.close()
+        if fechar is not None:
+            fechar()
         if pw is not None:
             pw.stop()
 

@@ -35,12 +35,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from prefect import get_run_logger, task
+from prefect.cache_policies import NO_CACHE
 
 from pipeline.config import (
+    EDISON_ATRASO_DETALHE_S,
+    EDISON_BUSCAR_ANO_DETALHE,
+    EDISON_CAPTURAR_EVIDENCIA,
     EDISON_COUNTRY_URL,
     EDISON_DOC_URL,
     EDISON_PASS,
     EDISON_USER,
+    EVIDENCIAS_DIR,
     PATH_EDISON_CACHE,
 )
 
@@ -142,6 +147,97 @@ def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
         alpha3, name, [c[0] for c in candidatos[:5]],
     )
     return None
+
+
+_RE_ANO = __import__("re").compile(r"\b(19|20)\d{2}\b")
+
+
+def _extrair_detalhe_modelo(page, url_detalhe: str, alpha3: str) -> Optional[Dict[str, Any]]:
+    """
+    Abre a página de detalhe de um modelo e extrai o campo "Model:" e o ano.
+
+    Estrutura confirmada ao vivo (2026-07-30) em
+    https://www.edisontd.nl/document-details/10269 (Angola):
+
+        Country:        Angola
+        Document type:  National Passport
+        Model:          003 - Model 2025      ← ano vem daqui
+
+    Os rótulos aparecem como texto na barra lateral. Em vez de depender de
+    classes CSS (que mudam sem aviso — foi o que quebrou
+    `_find_country_doc_url` antes), procuramos pelo RÓTULO e pegamos o texto
+    que vem depois dele. Mais estável a mudanças de layout.
+
+    Returns:
+        {"modelo": "003 - Model 2025", "ano": 2025} — ou None se não deu para
+        extrair. Nunca levanta exceção: uma página de detalhe indisponível não
+        deve derrubar a consulta do país inteiro.
+    """
+    from playwright.sync_api import TimeoutError as PWTimeout
+
+    try:
+        page.goto(url_detalhe, wait_until="domcontentloaded", timeout=20_000)
+    except PWTimeout:
+        _log.debug("[EDISON] %s — timeout na página de detalhe %s.", alpha3, url_detalhe)
+        return None
+    except Exception as exc:
+        _log.debug("[EDISON] %s — erro ao abrir %s: %s", alpha3, url_detalhe, exc)
+        return None
+
+    try:
+        texto = page.inner_text("body")
+    except Exception:
+        return None
+
+    # Pega a linha seguinte ao rótulo "Model:" (o valor fica no elemento
+    # abaixo, então no innerText aparece na linha de baixo).
+    modelo = None
+    linhas = [l.strip() for l in texto.splitlines()]
+    for i, linha in enumerate(linhas):
+        if linha.rstrip(":").strip().lower() == "model":
+            # Próxima linha não vazia
+            for prox in linhas[i + 1:i + 4]:
+                if prox:
+                    modelo = prox
+                    break
+            break
+
+    if not modelo:
+        _log.debug("[EDISON] %s — campo 'Model' não encontrado em %s.", alpha3, url_detalhe)
+        return None
+
+    m = _RE_ANO.search(modelo)
+    ano = int(m.group()) if m else None
+    if ano is None:
+        _log.debug(
+            "[EDISON] %s — 'Model' sem ano reconhecível (%r) em %s.",
+            alpha3, modelo, url_detalhe,
+        )
+
+    # ── Print da página como evidência ────────────────────────────────────
+    # Requisito trazido pela Polícia Federal (2026-07-30): o card precisa
+    # comprovar que a informação é real e verificável, não afirmação da
+    # automação. A captura fica no disco e é anexada ao card junto com a URL
+    # da fonte — assim quem audita vê o que a automação viu, no momento em
+    # que viu, sem depender do site continuar igual (ou acessível).
+    caminho_print = None
+    if EDISON_CAPTURAR_EVIDENCIA:
+        try:
+            EVIDENCIAS_DIR.mkdir(parents=True, exist_ok=True)
+            model_id = url_detalhe.rstrip("/").split("/")[-1]
+            destino = EVIDENCIAS_DIR / f"{alpha3}_edisontd_{model_id}.png"
+            page.screenshot(path=str(destino), full_page=True)
+            caminho_print = str(destino)
+        except Exception as exc:
+            _log.debug("[EDISON] %s — falha ao capturar print: %s", alpha3, exc)
+
+    return {
+        "modelo": modelo,
+        "ano": ano,
+        "url_fonte": url_detalhe,
+        "print": caminho_print,
+        "capturado_em": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def _aceitar_disclaimer(page, alpha3: str) -> bool:
@@ -359,20 +455,64 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
             if not href:
                 continue
 
-            anos = _re.findall(r"\b(19|20)\d{2}\b", texto)
             model_id = href.rstrip("/").split("/")[-1]
 
             documentos.append({
                 "codigo":     f"{alpha3}-{model_id}",
                 "tipo_desc":  f"{heading} — {texto}".strip(" —"),
-                "ano_inicio": int(min(anos)) if anos else None,
-                "ano_fim":    int(max(anos)) if len(anos) > 1 else None,
+                "modelo":     None,   # preenchido no Passo 6 (página de detalhe)
+                "ano_inicio": None,
+                "ano_fim":    None,
                 "fonte":      "edisontd",
                 "url":        f"{EDISON_BASE}{href}" if href.startswith("/") else href,
+                "url_detalhe": f"{EDISON_BASE}/document-details/{model_id}",
             })
 
         if not documentos:
             _log.debug("[EDISON] %s — nenhum documento extraído de %s.", alpha3, doc_url)
+
+        # ── Passo 6: ano de cada modelo, na página de detalhe ─────────────
+        # DESCOBERTA 2026-07-30: a listagem NÃO tem o ano. Os links
+        # `/model-browser/{id}` envolvem a miniatura da imagem, então o texto
+        # do link vem vazio — por isso os 335 documentos do relatório saíam
+        # todos com `ano_inicio: null`, e todos os cards do Jira com "(ND)".
+        # A regex de ano rodava sobre uma string que nunca teve ano.
+        #
+        # Confirmado ao vivo: o ano está na página individual, no campo
+        # "Model:" (ex: "003 - Model 2025"), junto com "Country:" e
+        # "Document type:". A URL canônica é /document-details/{id}
+        # (/model-browser/{id} redireciona pra ela).
+        #
+        # Custo: 1 requisição extra por documento. Controlado por
+        # EDISON_BUSCAR_ANO_DETALHE (desligável) e por um atraso curto entre
+        # páginas, no mesmo espírito do resto do módulo.
+        if EDISON_BUSCAR_ANO_DETALHE and documentos:
+            _log.info(
+                "[EDISON] %s — buscando ano em %d página(s) de detalhe...",
+                alpha3, len(documentos),
+            )
+            for doc in documentos:
+                info = _extrair_detalhe_modelo(page, doc["url_detalhe"], alpha3)
+                if not info:
+                    continue
+                doc["modelo"] = info.get("modelo")
+                doc["ano_inicio"] = info.get("ano")
+                # Trilha de evidência para auditoria no card do Jira.
+                doc["url_fonte"] = info.get("url_fonte")
+                doc["print_evidencia"] = info.get("print")
+                doc["verificado_em"] = info.get("capturado_em")
+                # `tipo_desc` da listagem é só a categoria ("National
+                # Passport"). Com o campo Model o rótulo fica utilizável.
+                if info.get("modelo"):
+                    doc["tipo_desc"] = f"{doc['tipo_desc']} — {info['modelo']}".strip(" —")
+                if EDISON_ATRASO_DETALHE_S > 0:
+                    time.sleep(EDISON_ATRASO_DETALHE_S + random.uniform(0, 0.4))
+
+            com_ano = sum(1 for d in documentos if d.get("ano_inicio"))
+            _log.info(
+                "[EDISON] %s — ano obtido em %d/%d documento(s).",
+                alpha3, com_ano, len(documentos),
+            )
 
     except Exception as exc:
         _log.error("[EDISON] Erro inesperado ao consultar '%s': %s", alpha3, exc)
@@ -393,6 +533,11 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
     name="consultar_pais_edisontd",
     retries=2,
     retry_delay_seconds=15,
+    # Mesmo motivo do consultar_pais_prado (ver consulta_documentos.py):
+    # `page` (Playwright Page, modo em lote) não é serializável, e sem
+    # NO_CACHE o Prefect solta um traceback grande (inofensivo, mas ruidoso)
+    # a cada país tentando computar uma chave de cache com esse parâmetro.
+    cache_policy=NO_CACHE,
 )
 def consultar_pais_edisontd(
     alpha3: str,

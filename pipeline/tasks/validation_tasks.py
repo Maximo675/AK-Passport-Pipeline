@@ -160,6 +160,54 @@ _ALPHA_3_PLANILHA_FALLBACK: Set[str] = {
 }
 
 
+# ─── DETECÇÃO DE CAMADAS NO NOME DOS ARQUIVOS ────────────────────────────────
+
+# BUG CORRIGIDO (2026-07): a checagem antiga era `"ir" in nome_minusculo`, um
+# substring solto. Isso dá falso positivo com códigos Alpha-3 que contêm a
+# própria sigla da camada:
+#   IRQ, IRN, IRL  → contêm "ir"  → passavam como se tivessem camada Ir
+#   TUV            → contém "uv"  → passava como se tivesse camada Uv
+# Ou seja: um ZIP do Iraque sem NENHUMA camada infravermelha era aprovado, e o
+# documento seguia adiante sem as três camadas. Agora a sigla precisa aparecer
+# delimitada (início/fim do nome ou cercada por caractere não-alfabético, como
+# em "..._ir.bmp" ou "Ir_....bmp"), e não colada dentro de outra palavra.
+_RE_CAMADAS = {
+    canal: re.compile(rf"(?:^|[^a-z])({canal})(?:[^a-z]|$)", re.IGNORECASE)
+    for canal in ("wh", "uv", "ir")
+}
+
+
+def classificar_canal(nome: str) -> Optional[str]:
+    """
+    Diz a qual camada um arquivo pertence pelo nome: "Wh", "Uv", "Ir" ou None.
+
+    Aceita as duas convenções que aparecem na prática — sigla no meio/fim do
+    nome (`..._Uv_....bmp`, `..._uv.bmp`) e sigla como prefixo (`Uv_....bmp`,
+    formato do ZIP montado pelo dashboard) — sem cair no falso positivo de
+    substring (ver `_RE_CAMADAS`).
+    """
+    base = Path(nome).name.lower()
+    for canal, regex in _RE_CAMADAS.items():
+        if regex.search(base):
+            return canal.capitalize()
+    return None
+
+
+def detectar_camadas_em_nomes(nomes: List[str]) -> Dict[str, bool]:
+    """
+    Dada a lista de nomes de arquivos de dentro de um ZIP, diz quais das três
+    camadas obrigatórias estão presentes, olhando só os `.bmp`.
+
+    Returns:
+        {"Wh": bool, "Uv": bool, "Ir": bool}
+    """
+    bmps = [n.lower() for n in nomes if n.lower().endswith(".bmp")]
+    return {
+        canal.capitalize(): any(regex.search(b) for b in bmps)
+        for canal, regex in _RE_CAMADAS.items()
+    }
+
+
 # ─── VALIDAÇÃO DE ZIPS ────────────────────────────────────────────────────────
 
 @task(name="validar_zips")
@@ -216,16 +264,9 @@ def _verificar_zip(zip_path: Path) -> str | None:
             if not nomes:
                 return "ZIP sem arquivos"
 
-            bmps = [n.lower() for n in nomes if n.lower().endswith(".bmp")]
-            tem_wh = any("wh" in b for b in bmps)
-            tem_uv = any("uv" in b for b in bmps)
-            tem_ir = any("ir" in b for b in bmps)
-
-            if not (tem_wh and tem_uv and tem_ir):
-                ausentes = [
-                    camada for camada, presente in [("Wh", tem_wh), ("Uv", tem_uv), ("Ir", tem_ir)]
-                    if not presente
-                ]
+            camadas = detectar_camadas_em_nomes(nomes)
+            ausentes = [canal for canal, presente in camadas.items() if not presente]
+            if ausentes:
                 return f"camadas ausentes: {ausentes}"
     except zipfile.BadZipFile:
         return "arquivo ZIP corrompido"

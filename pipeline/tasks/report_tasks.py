@@ -204,7 +204,36 @@ STATUS_MODELO_NOVO          = "MODELO_NOVO"           # Fora das referências, c
 STATUS_AGUARDA_INVESTIGACAO = "AGUARDA_INVESTIGACAO"  # Fora das referências, sem confirmação externa → escanteio por ora
 STATUS_SEM_DATA             = "SEM_DATA"              # Sem ano identificado → escanteio
 
-_RE_ZIP = re.compile(r"^([A-Z]{3})_([A-Z0-9]+)_(\d+)_Err_(\d+)_", re.IGNORECASE)
+# HISTÓRICO DO BUG QUE DEIXAVA ESTE RELATÓRIO ZERADO (corrigido 2026-07-30)
+#
+# Por anos este relatório saía com "Nenhum ZIP encontrado / Relatório vazio",
+# mesmo com 17.594 ZIPs reais na pasta de downloads. Duas causas empilhadas:
+#
+#   1. Ele varria os ZIPs e tentava extrair (país, tipo, subtipo) do NOME do
+#      arquivo com uma regex que exigia subtipo numérico. Os nomes reais são
+#      "AUS_ICAO_Ak_Err_12_1782256359027" — o terceiro token é "Ak", não
+#      número. Nenhum dos 17.594 casava.
+#
+#   2. Mais de fundo: mesmo com a regex certa, a chave vinda do nome do ZIP
+#      (AUS, ICAO, Ak) nunca bateria com a chave do DOCUMENT_ID (AUS, P, 3).
+#      São vocabulários diferentes — o que já estava documentado em
+#      `db_tasks.atualizar_anos_por_hash`: "das 104 linhas 'ND' reais no
+#      banco, 0 foram resolvidas historicamente por esta função".
+#
+# A correção NÃO foi ajustar a regex: foi parar de derivar identidade do nome
+# do arquivo. O `identificar_documentos_novos_vs_db` já resolve essa ligação
+# por HASH PERCEPTUAL da imagem UV e grava as duas identidades juntas em
+# `reports/documentos_novos.json`:
+#
+#     {"country": "AGO", "type": "P", "subtype": "7",
+#      "zip_path": "...\\AGO_ICAO_Ak_Err_12_178....zip", "hash": "38f8..."}
+#
+# Ou seja: a chave do banco e o ZIP de origem, já casados. Este relatório
+# agora se monta a partir de (a) todas as linhas do DOCUMENT_ID — o inventário
+# do que já é conhecido — e (b) esse JSON, para os modelos novos. O nome do
+# ZIP só é usado para o que ele realmente identifica sozinho: o código de erro
+# ICAO (`_RE_ERRO`), que é posicional e confiável.
+_RE_ERRO = re.compile(r"_Err_(\d+)_", re.IGNORECASE)
 
 
 @task(name="gerar_relatorio_consolidado")
@@ -310,67 +339,118 @@ def gerar_relatorio_consolidado(
         len(paises_confirmados_externamente),
     )
 
-    # ── 5. Varre ZIPs baixados — um por modelo (country/type/subtype) ────
-    # Agrega ocorrências e códigos de erro por modelo.
-    modelos: dict = {}  # (country, type, subtype) → {"ocorrencias": int, "erros": set, "ano": str}
+    # ── 5. Monta o universo de modelos a classificar ──────────────────────
+    # Duas fontes, ambas já na MESMA chave do banco (country, type, subtype)
+    # — ver comentário sobre o bug histórico no topo do arquivo:
+    #
+    #   (a) DOCUMENT_ID: tudo que já é conhecido/treinado. É o inventário —
+    #       sem ele o relatório só mostraria novidade e nunca o que já está
+    #       resolvido, o que dá a falsa impressão de que nada foi feito.
+    #   (b) documentos_novos.json: os modelos novos detectados nesta execução,
+    #       cada entrada trazendo o ZIP de origem (para o código de erro) e o
+    #       hash perceptual que fez a ligação.
+    modelos: dict = {}   # (country, type, subtype) → {"ocorrencias": int, "erros": set}
 
-    for zip_path in downloads_dir.rglob("*.zip"):
-        m = _RE_ZIP.match(zip_path.stem)
-        if not m:
-            continue
-        country = m.group(1).upper()
-        typ     = m.group(2).upper()
-        sub     = m.group(3)
-        erro    = m.group(4)
-        key = (country, typ, sub)
-
+    def _garantir(key: tuple) -> dict:
         if key not in modelos:
             modelos[key] = {"ocorrencias": 0, "erros": set()}
-        modelos[key]["ocorrencias"] += 1
-        modelos[key]["erros"].add(erro)
+        return modelos[key]
+
+    # (a) Inventário do banco.
+    for key in db_status:
+        _garantir(key)
+
+    # (b) Modelos novos + ocorrências/códigos de erro vindos do ZIP de origem.
+    docs_novos_brutos: list = []
+    if docs_novos_path.exists():
+        try:
+            docs_novos_brutos = json.loads(docs_novos_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("[REL] Falha ao reler documentos_novos.json: %s", exc)
+
+    for d in docs_novos_brutos:
+        try:
+            key = (str(d["country"]).upper(), str(d["type"]).upper(), str(d["subtype"]))
+        except (KeyError, TypeError):
+            continue
+        entrada = _garantir(key)
+        entrada["ocorrencias"] += 1
+        zip_nome = Path(str(d.get("zip_path") or "")).name
+        m_erro = _RE_ERRO.search(zip_nome)
+        if m_erro:
+            entrada["erros"].add(m_erro.group(1))
 
     if not modelos:
-        logger.warning("[REL] Nenhum ZIP encontrado em '%s'. Relatório vazio.", downloads_dir)
+        logger.warning(
+            "[REL] Nenhum modelo a classificar: DOCUMENT_ID vazio (%s) e "
+            "documentos_novos.json sem entradas utilizáveis (%s).",
+            db_path, docs_novos_path,
+        )
+    else:
+        logger.info(
+            "[REL] %d modelo(s) a classificar (%d do banco + %d novo(s) detectado(s)).",
+            len(modelos), len(db_status), len(docs_novos_set),
+        )
+
+    # Precomputa a fonte de confirmação externa por país — antes isso era
+    # relido do disco dentro do loop de classificação (2 leituras de JSON por
+    # linha; com 1700+ linhas virava milhares de I/O sem necessidade).
+    paises_prado = _paises_com_documentos(reports_dir / "prado_paises_novos.json")
+    paises_edison = _paises_com_documentos(reports_dir / "edison_paises.json")
 
     # ── 6. Classifica cada modelo ─────────────────────────────────────────
     linhas = []
 
     for (country, typ, sub), dados in sorted(modelos.items()):
         key = (country, typ, sub)
-        erros_str = "+".join(sorted(dados["erros"]))
+        erros_str = "+".join(sorted(dados["erros"])) or "-"
 
         # Ano e status do banco
         ano, status_db = db_status.get(key, ("N/D", None))
 
-        # Classificação
-        if status_db == "unusable":
-            status      = STATUS_SEM_DATA
-            fonte_conf  = "-"
+        # ── Classificação ─────────────────────────────────────────────────
+        # ORDEM IMPORTA (corrigido 2026-07-30). Antes o status do banco era
+        # testado primeiro, e como os modelos recém-detectados são inseridos
+        # nesta mesma execução SEM ano (logo status='unusable'), todos eles
+        # caíam em SEM_DATA — o relatório mostrava "0 MODELO_NOVO" com 1347
+        # modelos novos detectados, escondendo justamente a informação que o
+        # dev que vai treinar precisa.
+        #
+        # "É um modelo novo?" tem precedência sobre "tem ano?": um modelo
+        # novo sem ano ainda é, antes de tudo, um modelo a treinar — a falta
+        # de ano é um detalhe a resolver dentro desse trabalho (e o pipeline
+        # já tenta resolver via OCR e busca IA-web), não um motivo pra manda-
+        # -lo pro escanteio.
+        confirmacao_real = " + ".join(filter(None, [
+            "PRADO"    if country in paises_prado  else "",
+            "EdisonTD" if country in paises_edison else "",
+        ]))
 
-        elif status_db == "active":
-            status      = STATUS_CONFIRMADO
-            fonte_conf  = "LOCAL"
-
-        elif key in docs_novos_set:
-            # Fora das referências — verifica confirmação externa
-            if country in paises_confirmados_externamente:
-                status      = STATUS_MODELO_NOVO
-                # Identifica qual fonte confirmou
-                prado_ok  = _fontes_pais(reports_dir / "prado_paises_novos.json",  country)
-                edison_ok = _fontes_pais(reports_dir / "edison_paises.json",       country)
-                fonte_conf = " + ".join(filter(None, [
-                    "PRADO"    if prado_ok  else "",
-                    "EdisonTD" if edison_ok else "",
-                ])) or "BANCO"
+        if key in docs_novos_set:
+            # Recém-detectado no bucket, ainda não treinado. A distinção
+            # MODELO_NOVO vs AGUARDA_INVESTIGACAO usa APENAS confirmação
+            # externa de verdade (PRADO/EdisonTD) — não o conjunto
+            # `paises_confirmados_externamente`, que inclui todo país
+            # presente no banco e portanto marcaria tudo como confirmado,
+            # tornando a coluna decorativa.
+            if confirmacao_real:
+                status     = STATUS_MODELO_NOVO
+                fonte_conf = confirmacao_real
             else:
                 status     = STATUS_AGUARDA_INVESTIGACAO
                 fonte_conf = "-"
 
+        elif status_db == "unusable" or str(ano).upper() in ("ND", "N/D", ""):
+            status     = STATUS_SEM_DATA
+            fonte_conf = confirmacao_real or "-"
+
+        elif status_db == "active":
+            status     = STATUS_CONFIRMADO
+            fonte_conf = confirmacao_real or "LOCAL"
+
         else:
-            # Não está nas referências mas também não foi listado como "novo"
-            # (pode acontecer se o DB foi atualizado entre etapas)
             status     = STATUS_AGUARDA_INVESTIGACAO
-            fonte_conf = "-"
+            fonte_conf = confirmacao_real or "-"
 
         linhas.append({
             "PAÍS":              nome_pais(country),
@@ -415,14 +495,26 @@ def gerar_relatorio_consolidado(
     return csv_path
 
 
-def _fontes_pais(json_path: Path, country: str) -> bool:
-    """Retorna True se o país tiver total > 0 no relatório PRADO ou Edison."""
+def _paises_com_documentos(json_path: Path) -> set:
+    """
+    Lê um relatório de fonte externa (prado_paises_novos.json /
+    edison_paises.json) e devolve o conjunto de países com pelo menos 1
+    documento encontrado.
+
+    Substitui a antiga `_fontes_pais(json_path, country)`, que era chamada
+    dentro do loop de classificação e reabria o JSON a cada linha do
+    relatório — com 1700+ modelos isso eram milhares de leituras de disco
+    para responder uma pergunta que só precisa ser respondida uma vez.
+    """
     if not json_path.exists():
-        return False
+        return set()
     try:
         dados = json.loads(json_path.read_text(encoding="utf-8"))
-        info = dados.get(country.upper(), {})
-        return isinstance(info, dict) and info.get("total", 0) > 0
     except Exception:
-        return False
+        return set()
+    return {
+        str(alpha3).upper()
+        for alpha3, info in dados.items()
+        if isinstance(info, dict) and info.get("total", 0) > 0
+    }
 

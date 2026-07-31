@@ -379,7 +379,7 @@
         "nodeCredentialType": "openAiApi",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{\n  JSON.stringify({\n    model: 'gpt-5-chat-latest',\n    messages: [\n      { role: 'system', content: $json.sys },\n      {\n        role: 'user',\n        content: [\n          { type: 'text', text: $json.user_text },\n          { type: 'image_url', image_url: { url: 'data:' + $json.mime + ';base64,' + $json.b64, detail: 'high' } }\n        ]\n      }\n    ],\n    max_tokens: 800,\n    temperature: 0.1\n  })\n}}",
+        "jsonBody": "={{\n  JSON.stringify({\n    model: 'gpt-5.5',\n    messages: [\n      { role: 'system', content: $json.sys },\n      {\n        role: 'user',\n        content: [\n          { type: 'text', text: $json.user_text },\n          { type: 'image_url', image_url: { url: 'data:' + $json.mime + ';base64,' + $json.b64, detail: 'high' } }\n        ]\n      }\n    ],\n    max_completion_tokens: 800\n  })\n}}",
         "options": {
           "timeout": 60000
         }
@@ -447,7 +447,7 @@
     },
     {
       "parameters": {
-        "jsCode": "var ai = $input.item.json;\nvar gap = ai.gap || {};\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || 'P';\nvar sub = gap.subtipo || '1';\nvar ano = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo_label = gap.motivo === 'versao_mais_recente' ? 'Versão Mais Recente' : 'País Não Treinado';\n\nvar summary = '[AK-PASS] ' + cod + ' — ' + tipo + ' Subtipo ' + sub + ' (' + ano + ') — REVISÃO MANUAL (classificação automática inconclusiva)';\n\nvar linhas = [\n  '== Análise UV Automatizada — CLASSIFICAÇÃO AUTOMÁTICA INCONCLUSIVA ==',\n  '',\n  'País: ' + cod,\n  'Arquivo: ' + (ai.filename || gap.filename || 'N/A'),\n  'Ano do arquivo: ' + ano,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Motivo do gap: ' + motivo_label,\n].concat(gap.motivo === 'ano_desconhecido' ? (gap.ano_sugerido ? [\n  'Ano sugerido (busca IA-web): ' + gap.ano_sugerido + ' (confiança: ' + (gap.confianca_ano || '?') + ')',\n  'Fontes: ' + ((gap.citacoes_ano || []).join(', ') || '—')\n] : [\n  'Ano sugerido (busca IA-web): não encontrado — revisão manual necessária.'\n]) : []).concat([\n  '',\n  '== Motivo da Classificação Inconclusiva ==',\n  'Qualidade da captura (segundo a IA): ' + ai.qualidade_captura,\n  'Problemas apontados: ' + (ai.problemas_captura||[]).join(', '),\n  'Descrição: ' + ai.descricao,\n  '',\n  '== Observação ==',\n  'O rascunho de anotação (PSD) já foi gerado automaticamente para este arquivo —',\n  'o trabalho de anotação NÃO está bloqueado por esta pendência. Foi a classificação',\n  'automática das marcas de segurança que ficou inconclusiva; é isso — não',\n  'necessariamente a captura em si — que precisa de revisão manual.',\n  '',\n  '== Ação Necessária ==',\n  'Revisar manualmente o rascunho gerado e confirmar as marcas de segurança e o ano',\n  'do documento (usando a sugestão acima, se houver). Recapturar a imagem UV apenas',\n  'se a revisão confirmar que a captura em si é o problema.'\n]);\n\nreturn [{ json: {\n  summary: summary,\n  description: linhas.join('\\n'),\n  labels: [cod, 'passport-uv', 'classificacao-inconclusiva'],\n  classificacao: 'REVISAO_MANUAL',\n  cod: cod,\n  ano: ano,\n  filename: ai.filename || gap.filename\n} }];"
+        "jsCode": "var ai = $input.item.json;\nvar gap = ai.gap || {};\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || 'P';\nvar sub = gap.subtipo || '1';\nvar ano = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo_label = gap.motivo === 'versao_mais_recente' ? 'Versão Mais Recente' : 'País Não Treinado';\n\nvar summary = '[AK-PASS] ' + cod + ' — ' + tipo + ' Subtipo ' + sub + ' (' + ano + ') — REVISÃO MANUAL (classificação automática inconclusiva)';\n\nvar linhas = [\n  '== Análise UV Automatizada — CLASSIFICAÇÃO AUTOMÁTICA INCONCLUSIVA ==',\n  '',\n  'País: ' + cod,\n  'Arquivo: ' + (ai.filename || gap.filename || 'N/A'),\n  'Ano do arquivo: ' + ano,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Confirmado por fonte externa (PRADO/EdisonTD): ' + (gap.confirmado_externamente ? ('Sim (' + String(gap.fonte_confirmacao || '?').toUpperCase() + ')') : 'Não'),\n  '',\n  '== EVIDÊNCIA / RASTREABILIDADE ==',\n  'Artefato de origem (bucket OCI): ' + (gap.artefato || 'N/D'),\n  'Hash perceptual do documento: ' + (gap.hash_perceptual || 'N/D'),\n  'Ano de referência: ' + (gap.ano_sugerido_externo ? (gap.ano_sugerido_externo + (gap.modelo_sugerido_externo ? '  (modelo: ' + gap.modelo_sugerido_externo + ')' : '')) : 'indisponível'),\n  'Fonte do ano: ' + (gap.fonte_ano_sugerido || 'nenhuma') + ' — passaporte mais recente catalogado para o país',\n  'Link verificável: ' + (gap.url_fonte_externa || 'N/D'),\n  'Verificado em: ' + (gap.verificado_em || 'N/D'),\n  'ATENÇÃO: o ano acima é REFERÊNCIA (modelo mais recente do país na fonte oficial),',\n  'NÃO leitura direta do documento capturado. Confirmar na anotação.',\n'Motivo do gap: ' + motivo_label,\n].concat(gap.motivo === 'ano_desconhecido' ? (gap.ano_sugerido ? [\n  'Ano sugerido (busca IA-web): ' + gap.ano_sugerido + ' (confiança: ' + (gap.confianca_ano || '?') + ')',\n  'Fontes: ' + ((gap.citacoes_ano || []).join(', ') || '—')\n] : [\n  'Ano sugerido (busca IA-web): não encontrado — revisão manual necessária.'\n]) : []).concat([\n  '',\n  '== Motivo da Classificação Inconclusiva ==',\n  'Qualidade da captura (segundo a IA): ' + ai.qualidade_captura,\n  'Problemas apontados: ' + (ai.problemas_captura||[]).join(', '),\n  'Descrição: ' + ai.descricao,\n  '',\n  '== Observação ==',\n  'O rascunho de anotação (PSD) já foi gerado automaticamente para este arquivo —',\n  'o trabalho de anotação NÃO está bloqueado por esta pendência. Foi a classificação',\n  'automática das marcas de segurança que ficou inconclusiva; é isso — não',\n  'necessariamente a captura em si — que precisa de revisão manual.',\n  '',\n  '== Ação Necessária ==',\n  'Revisar manualmente o rascunho gerado e confirmar as marcas de segurança e o ano',\n  'do documento (usando a sugestão acima, se houver). Recapturar a imagem UV apenas',\n  'se a revisão confirmar que a captura em si é o problema.'\n]);\n\nreturn [{ json: {\n  summary: summary,\n  description: linhas.join('\\n'),\n  labels: [cod, 'passport-uv', 'classificacao-inconclusiva'],\n  classificacao: 'REVISAO_MANUAL',\n  cod: cod,\n  ano: ano,\n  filename: ai.filename || gap.filename\n} }];"
       },
       "id": "d726a432-9248-45c6-9583-1edc15648541",
       "name": "Registra Pendência de Revisão",
@@ -460,7 +460,7 @@
     },
     {
       "parameters": {
-        "jsCode": "var ai = $input.item.json;\nvar gap = ai.gap || {};\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || 'P';\nvar sub = gap.subtipo || '1';\nvar ano = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo_label = gap.motivo === 'versao_mais_recente' ? 'Versão Mais Recente' : 'País Não Treinado';\n\nvar summary = '[AK-PASS] ' + cod + ' — ' + tipo + ' Subtipo ' + sub + ' (' + ano + ') — ' + motivo_label;\n\nvar linhas = [\n  '== Análise UV Automatizada ==',\n  '',\n  'País: ' + cod,\n  'Arquivo: ' + (ai.filename || gap.filename || 'N/A'),\n  'Ano do arquivo: ' + ano,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Motivo: ' + (gap.motivo || '?'),\n].concat(gap.motivo === 'ano_desconhecido' ? (gap.ano_sugerido ? [\n  'Ano sugerido (busca IA-web): ' + gap.ano_sugerido + ' (confiança: ' + (gap.confianca_ano || '?') + ')',\n  'Fontes: ' + ((gap.citacoes_ano || []).join(', ') || '—')\n] : [\n  'Ano sugerido (busca IA-web): não encontrado — revisão manual necessária.'\n]) : []).concat([\n  '',\n  '== Resultado da IA ==',\n  'Classificação: ' + ai.classificacao,\n  'Confiança: ' + ai.confianca + '%',\n  'Qualidade da captura: ' + ai.qualidade_captura,\n  '',\n  'Marcas detectadas: ' + (ai.marcas_detectadas||[]).join(', '),\n  'Marcas faltando: ' + (ai.marcas_faltando||[]).join(', '),\n  'Marcas extras (novas): ' + (ai.marcas_extras||[]).join(', '),\n  '',\n  'Descrição: ' + ai.descricao,\n  'Recomendação: ' + ai.recomendacao,\n  '',\n  '== Ação Necessária ==',\n  ai.classificacao === 'MODELO_NOVO'\n    ? 'NOVO PASSAPORTE CONFIRMADO: Executar fluxo do dpf-database-generator para treinar o modelo.'\n    : 'Verificar manualmente e confirmar se requer treinamento.'\n]);\n\nreturn [{ json: {\n  summary: summary,\n  description: linhas.join('\\n'),\n  labels: [cod, 'passport-uv', (ai.classificacao||'inconclusivo').toLowerCase()],\n  classificacao: ai.classificacao,\n  cod: cod,\n  ano: ano,\n  filename: ai.filename || gap.filename\n} }];"
+        "jsCode": "var ai = $input.item.json;\nvar gap = ai.gap || {};\nvar cod = (gap.cod || 'XX').toUpperCase();\nvar tipo = gap.tipo || 'P';\nvar sub = gap.subtipo || '1';\nvar ano = gap.ano || 'ND';\nvar ano_treinado = gap.ano_treinado ? String(gap.ano_treinado) : 'Nunca treinado';\nvar motivo_label = gap.motivo === 'versao_mais_recente' ? 'Versão Mais Recente' : 'País Não Treinado';\n\nvar summary = '[AK-PASS] ' + cod + ' — ' + tipo + ' Subtipo ' + sub + ' (' + ano + ') — ' + motivo_label;\n\nvar linhas = [\n  '== Análise UV Automatizada ==',\n  '',\n  'País: ' + cod,\n  'Arquivo: ' + (ai.filename || gap.filename || 'N/A'),\n  'Ano do arquivo: ' + ano,\n  'Ano treinado no banco: ' + ano_treinado,\n  'Confirmado por fonte externa (PRADO/EdisonTD): ' + (gap.confirmado_externamente ? ('Sim (' + String(gap.fonte_confirmacao || '?').toUpperCase() + ')') : 'Não'),\n  '',\n  '== EVIDÊNCIA / RASTREABILIDADE ==',\n  'Artefato de origem (bucket OCI): ' + (gap.artefato || 'N/D'),\n  'Hash perceptual do documento: ' + (gap.hash_perceptual || 'N/D'),\n  'Ano de referência: ' + (gap.ano_sugerido_externo ? (gap.ano_sugerido_externo + (gap.modelo_sugerido_externo ? '  (modelo: ' + gap.modelo_sugerido_externo + ')' : '')) : 'indisponível'),\n  'Fonte do ano: ' + (gap.fonte_ano_sugerido || 'nenhuma') + ' — passaporte mais recente catalogado para o país',\n  'Link verificável: ' + (gap.url_fonte_externa || 'N/D'),\n  'Verificado em: ' + (gap.verificado_em || 'N/D'),\n  'ATENÇÃO: o ano acima é REFERÊNCIA (modelo mais recente do país na fonte oficial),',\n  'NÃO leitura direta do documento capturado. Confirmar na anotação.',\n'Motivo: ' + (gap.motivo || '?'),\n].concat(gap.motivo === 'ano_desconhecido' ? (gap.ano_sugerido ? [\n  'Ano sugerido (busca IA-web): ' + gap.ano_sugerido + ' (confiança: ' + (gap.confianca_ano || '?') + ')',\n  'Fontes: ' + ((gap.citacoes_ano || []).join(', ') || '—')\n] : [\n  'Ano sugerido (busca IA-web): não encontrado — revisão manual necessária.'\n]) : []).concat([\n  '',\n  '== Resultado da IA ==',\n  'Classificação: ' + ai.classificacao,\n  'Confiança: ' + ai.confianca + '%',\n  'Qualidade da captura: ' + ai.qualidade_captura,\n  '',\n  'Marcas detectadas: ' + (ai.marcas_detectadas||[]).join(', '),\n  'Marcas faltando: ' + (ai.marcas_faltando||[]).join(', '),\n  'Marcas extras (novas): ' + (ai.marcas_extras||[]).join(', '),\n  '',\n  'Descrição: ' + ai.descricao,\n  'Recomendação: ' + ai.recomendacao,\n  '',\n  '== Ação Necessária ==',\n  ai.classificacao === 'MODELO_NOVO'\n    ? 'NOVO PASSAPORTE CONFIRMADO: Executar fluxo do dpf-database-generator para treinar o modelo.'\n    : 'Verificar manualmente e confirmar se requer treinamento.'\n]);\n\nreturn [{ json: {\n  summary: summary,\n  description: linhas.join('\\n'),\n  labels: [cod, 'passport-uv', (ai.classificacao||'inconclusivo').toLowerCase()],\n  classificacao: ai.classificacao,\n  cod: cod,\n  ano: ano,\n  filename: ai.filename || gap.filename\n} }];"
       },
       "id": "25918ba8-02bc-4ef6-8b3c-c9549b8fb740",
       "name": "Prepara Dados Jira",
@@ -718,7 +718,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://10.100.10.54:8000/jira/anexar-zip/{{ $json.key }}/{{ $('Prepara Dados Jira').item.json.cod }}",
+        "url": "=http://10.100.10.54:8000/jira/anexar-zip/{{ $('Cria Issue Jira').first().json.key }}/{{ $('Prepara Análise IA').first().json.gap.cod }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -746,7 +746,35 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://10.100.10.54:8000/anotacao/registrar-mapa/{{ $('Cria Issue Jira').item.json.key }}/{{ $('Prepara Dados Jira').item.json.filename }}",
+        "url": "=http://10.100.10.54:8000/jira/anexar-evidencia/{{ $('Cria Issue Jira').first().json.key }}/{{ $('Prepara Análise IA').first().json.gap.cod }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SUBSTITUIR",
+          "name": "AK Passport API Key"
+        }
+      },
+      "id": "c1e7a204-9b3f-4d16-8a52-6f0d21b4e7aa",
+      "name": "Anexar Evidencia Jira",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4064,
+        16980
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true,
+      "notes": "Anexa ao card o print da pagina da fonte externa (EdisonTD/PRADO) e um TXT com a procedencia: URL verificavel, modelo de referencia, ano e data da verificacao (pipeline/api/server.py::anexar_evidencia_jira). Requisito da Policia Federal: o card precisa permitir AUDITORIA da afirmacao, nao so conte-la. O print protege a evidencia caso o site mude ou saia do ar. continueOnFail=true: falta de evidencia nao deve travar o loop nem impedir a criacao do card."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://10.100.10.54:8000/anotacao/registrar-mapa/{{ $('Cria Issue Jira').first().json.key }}/{{ $('Prepara Análise IA').first().json.filename }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -1007,6 +1035,11 @@
       "main": [
         [
           {
+            "node": "Cria Issue Jira",
+            "type": "main",
+            "index": 0
+          },
+          {
             "node": "Gerar Rascunho PSD",
             "type": "main",
             "index": 0
@@ -1035,6 +1068,11 @@
         [
           {
             "node": "Anexar ZIP Jira",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anexar Evidencia Jira",
             "type": "main",
             "index": 0
           }

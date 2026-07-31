@@ -1,0 +1,544 @@
+<!DOCTYPE html><html lang="en"><head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>EDISON BROWSER</title>
+    
+      <!-- Bootstrap CSS -->
+      <link rel="stylesheet" href="/static/vendor/bootstrap/css/bootstrap.min.162406281941.css">
+      <link rel="stylesheet" href="/static/css/edison-main.4e22edefe1ec.css">
+      <!-- Fontawesome -->
+      <link rel="stylesheet" href="/static/vendor/font-awesome/css/all.min.326ebf9be7e0.css">
+      <!-- Custom main css -->
+      <link href="/static/css/spinner-loading.709a48467066.css" rel="stylesheet">
+      <link rel="stylesheet" href="/static/core/css/login.20b15169088d.css">
+      <!-- Custom favicon -->
+      <link rel="shortcut icon" type="image/png" href="/static/logos/edison.0dfbee8a5b39.png">
+    
+    
+    
+    
+      <!-- Javascript Imports  -->
+      <script async="" src="https://www.politie.nl/analytics/matomo.js"></script><script src="/static/vendor/jquery/jquery.min.6b005ce95c0d.js" nonce=""></script>
+      <!-- Bootstrap Popper & Plugins -->
+      <script src="/static/vendor/bootstrap/js/bootstrap.bundle.min.9ee83cae012e.js" nonce=""></script>
+      <script type="module" src="/static/js/main.ebc1d0d95b97.js" nonce=""></script>
+    
+    
+  <script type="module" src="/static/core/js/document_detail.7597ca5beadf.js"></script>
+
+  </head>
+  <body>
+    
+    <div class="loading">
+    </div>
+    
+  
+  <!-- Fixed navbar -->
+  
+
+
+
+<!-- Fixed navbar -->
+<div class="container-fluid ps-0 pe-0">
+  <nav class="navbar navbar-expand-md  bg-edison-blue-secondary ps-3 pe-3 ">
+    <a class="navbar-brand navbar-brand-main" data-testid="home-url" href="/">
+      <img src="/static/logos/edison.0dfbee8a5b39.png" class="me-1 " alt="Edison logo" width="30" height="30">
+      EdisonTD
+    </a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Toggle navigation">
+      <span class="fa fa-bars text-white"></span>
+    </button>
+    <div class="collapse navbar-collapse text-nowrap pt-2 pt-md-0 me-2" id="navbarCollapse">
+      <ul class="navbar-nav align-items-md-center me-auto">
+        
+        
+        
+        <li class="nav-item active">
+          <a class="nav-link nav-link-main" href="/about">
+            INFO<span class="sr-only">(current)</span>
+          </a>
+        </li>
+      </ul>
+      <ul class="navbar-nav ms-auto">
+        <li class="nav-item">
+          
+
+
+  
+  <form method="post" name="languageForm" id="langFormId" action="/i18n/setlang">
+    <input type="hidden" name="csrfmiddlewaretoken" value="QLNHXhS45ERdJZDOYwMp5gAE3yEr92r03r77da0YOnbxhgiZAPBN3WedzSP59gPP">
+    <input name="next" type="hidden" value="/document-details/10269">
+    <div class="d-flex flex-row mt-1 me-3">
+      <div class="mt-1 me-1">
+        LANGUAGE:
+      </div>
+      <div class="me-3">
+        <select name="language" id="langselect" class="custom-select custom-select-sm font-weight-bold w-100">
+          
+            <option value="ar" data-content="ar - Arabic">
+              ar - Arabic
+            </option>
+          
+            <option value="nl" data-content="nl - Dutch">
+              nl - Dutch
+            </option>
+          
+            <option value="en" selected="selected" data-content="en - English">
+              en - English
+            </option>
+          
+            <option value="fr" data-content="fr - French">
+              fr - French
+            </option>
+          
+            <option value="de" data-content="de - German">
+              de - German
+            </option>
+          
+            <option value="es" data-content="es - Spanish">
+              es - Spanish
+            </option>
+          
+        </select>
+      </div>
+    </div>
+  <input type="hidden" name="selectedImageIndex" value="0"><input type="hidden" name="selectedSlickIndex" value="undefined"><input type="hidden" name="scrollPosition" value="undefined"></form>
+
+
+        </li>
+        <li class="nav-item">
+          
+
+
+        </li>
+        
+          <li class="nav-item active" id="login-link">
+            <a class="nav-link nav-link-main" href="/account/login/?next=/document-details/10269">
+              LOGIN
+            </a>
+          </li>
+        
+      </ul>
+    </div>
+  </nav>
+</div>
+
+  
+  <div class="modal fade" id="langModal" tabindex="-1" role="dialog" aria-labelledby="exampleModalCenterTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="exampleModalLongTitle">
+            Select a language
+          </h5>
+          <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+            <span aria-hidden="true">x</span>
+          </button>
+        </div>
+        <div class="modal-body">
+        </div>
+      </div>
+    </div>
+  </div>
+  
+  <!-- Custom url for human-readable tracking -->
+  
+  <script type="text/javascript">
+    var _paq = window._paq = window._paq || [];
+    /* tracker methods like "setCustomDimension" should be called before "trackPageView" */
+    
+      _paq.push(['setDocumentTitle', '102.NAP.003.S.0']);
+    
+    _paq.push(['trackPageView']);
+    _paq.push(['enableLinkTracking']);
+    (function() {
+      var u="https://www.politie.nl/analytics/";
+      _paq.push(['setTrackerUrl', u+'matomo.php']);
+      _paq.push(['setSiteId', '25']);
+      var d=document, g=d.createElement('script'), s=d.getElementsByTagName('script')[0];
+      g.async=true; g.src=u+'matomo.js'; s.parentNode.insertBefore(g,s);
+    })();
+  </script>
+
+
+
+  <main role="main" class="container-fluid flex-grow-1 ">
+    <div class="justify-content-center translate-middle" id="spinner">
+      <div class="spinner-border" role="status">
+        <span class="sr-only">Loading...</span>
+      </div>
+    </div>
+    <div class="d-md-flex">
+      
+  
+<div class="sidebar ">
+  <div class="p-md-2">
+    <nav aria-label="breadcrumb p-2">
+      <div class="breadcrumb ">
+        <div class="breadcrumb-category">
+          <div class="icon">
+            <i class="fa fa-solid fa-flag"></i>
+          </div>
+          
+            <a href="/country-browser/A">Country:</a>
+          
+        </div>
+        <div class="breadcrumb-item active " data-testid="sidebar-country">
+          
+            Angola
+          
+        </div>
+      </div>
+      
+        <div class="breadcrumb ">
+          <div class="breadcrumb-category">
+            <div class="icon">
+              <i class="fas fa-id-card"></i>
+            </div>
+            
+              <a href="/document-type-browser/102">Document type:</a>
+            
+          </div>
+          
+            <div class="breadcrumb-item active ">
+              National Passport
+            </div>
+            
+              <img src="/media/documents/269/8c95f23c-9414-40cc-ac40-ec4b7eea218e-10269-image.jpg" alt="Sidebar cover image">
+            
+          
+        </div>
+      
+      
+        <div class="breadcrumb model breadcrumb-current ">
+          <div class="breadcrumb-category">
+            <div class="icon">
+              <i class="fas fa-solid fa-barcode"></i>
+            </div>
+            
+              Model:
+            
+          </div>
+          <div class="breadcrumb-item active ">
+            
+              003 - Model 2025
+            
+          </div>
+        </div>
+      
+    </nav>
+  </div>
+</div>
+
+
+      <div class="content flex-grow-1">
+        
+
+        
+  <!-- Document Part Image Carousel -->
+  <div class="carousel-wrapper">
+    
+
+
+
+<script id="language_code" type="application/json">"en"</script>
+<div id="part-carousel-wrapper" class="card mb-3 shadow-lg">
+  <div class="card-header p-0">
+    <nav class="button-bar d-flex justify-content-end p-2 mb-0 " aria-label="button-bar">
+      <div class="float-right d-flex">
+        
+        <button id="part-carousel-btn-previous" href="" class="btn btn-sm btn-secondary">
+          
+            <i class="fas fa-arrow-left"></i>
+          
+        </button>
+        <button id="part-carousel-btn-next" href="" class="btn btn-sm btn-secondary">
+          
+            <i class="fas fa-arrow-right"></i>
+          
+        </button>
+      </div>
+    </nav>
+  </div>
+  <div id="part-carousel-content">
+    <div class="slider document-carousel slick-initialized slick-slider"><div class="slick-list draggable"><div class="slick-track" style="opacity: 1; width: 924px; transform: translate3d(0px, 0px, 0px);"><div class="slick-slide slick-current slick-active" data-slick-index="0" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2 active" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209315?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209315" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/8c95f23c-9414-40cc-ac40-ec4b7eea218e-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Cover</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="1" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209320?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209320" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/7110bf30-cdf3-41a7-b546-9175046a86d3-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Front endpaper</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="2" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209321?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209321" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/f455dc7e-c442-40c5-b5a7-0c9a6af455db-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Rear endpaper</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="3" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209316?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209316" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/f50c8aab-c0bb-45ba-a27c-8a9292e897b2-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Personalisation</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="4" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209318?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209318" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/64049b60-f8a3-43dc-b651-76db0c68eb04-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Validity details of described document</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="5" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209317?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209317" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/4904e991-6e2c-4ad3-a56f-98a1e789c1f4-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Binding</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="6" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209326?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209326" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/e89d4f06-1c8e-4aa4-9d1f-a401413df999-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Watermark (1)</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="7" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209331?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209331" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/4937cba4-9fa1-4a23-8ca5-89bb0b77d2e3-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Image of bearer (1)</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="8" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209334?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209334" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/2dbbd387-bab3-4add-bd2a-95d2437afb43-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Image security (1)</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="9" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/209336?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/209336" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/9d7e7064-94ae-4909-bcac-e3f2e66971ed-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">UV reaction identity page/card (front)</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="10" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/210152?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/210152" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/50e83c6d-2fc3-4404-87bb-6c85a996f868-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Security feature (1)</span>
+          </div>
+        </div></div></div><div class="slick-slide slick-active" data-slick-index="11" aria-hidden="false" style="width: 77px;"><div><div class="document-part-wrapper bg-edison-blue-primary mt-2" id="document-part-thumbnail" data-detail-url="/document-chapter-details/210153?preview=100" data-bs-toggle="tooltip" data-bs-placement="bottom" title="" data-testid="part-detail-url-/document-chapter-details/210153" style="width: 100%; display: inline-block;">
+          <div class="square-thumb">
+            <img src="/media/documents/269/0a8b45a3-c2b3-4b5e-9800-ddcb2495652c-10269-image.jpg" data-testid="image-carousel-content" alt="chapter thumbnail">
+          </div>
+          <div class="bg-edison-blue-secondary px-1">
+            <span class="font-small">Security feature (2)</span>
+          </div>
+        </div></div></div></div></div></div>
+  </div>
+</div>
+
+  <link rel="stylesheet" type="text/css" href="/static/core/slick/slick.f38b2db10e01.css">
+  <link rel="stylesheet" type="text/css" href="/static/core/slick/slick-theme.590ee7f4d13f.css">
+  <link rel="stylesheet" type="text/css" href="/static/core/slick/custom-carousel.c1b4a0f7d8e4.css">
+
+
+  <script type="module" src="/static/vendor/jquery/jquery.min.6b005ce95c0d.js" nonce=""></script>
+  <script type="module" src="/static/vendor/jquery/jquery-migrate.min.92b37759ce04.js" nonce=""></script>
+  <script type="module" src="/static/core/slick/custom-carousel.2c0b8da38dac.js" nonce=""></script>
+  <script type="module" src="/static/core/slick/slick.d1238e840c95.js" nonce=""></script>
+
+
+  </div>
+  <!-- Document Part Detals/Content -->
+  <div class="container-fluid p-md-2 " id="details-state-element" data-show-text="false">
+    <div class="nav-bar-spacer">
+    </div>
+    <div class="carousel-spacer" style="height: 223px;">
+    </div>
+    <div class="d-flex d-md-none pb-4 justify-content-between align-content-center mx-4">
+      <label class="toggle-switch">
+        <input type="checkbox" id="detailsToggle">
+        <div class="slider">
+          <i class="fa fa-regular fa-image text-black" id="toggle-image-icon" data-testid="toggle-image-icon"></i>
+          <i class="fas fa-align-left text-black" id="toggle-text-icon"></i>
+        </div>
+      </label>
+      <span id="toggle-image-text">Showing image</span>
+      <span id="toggle-text-text">Showing text</span>
+    </div>
+    <div class="document-part-details shadow-lg">
+
+
+
+<div class="card content-header">
+  <div class="card-header d-flex document-part-title py-2">
+    <span style="padding-left:52%" class="me-auto">
+      Cover
+    </span>
+    <a id="part-carousel-toggler" data-testid="part-carousel-toggler-id" role="button" class="custom-card-header float-right">
+      <span class="m-1"><i class="fas fa-expand-arrows-alt"></i></span>
+      Toggle full screen / normal
+    </a>
+  </div>
+</div>
+<div id="part-details-content" data-testid="part-details-content-id" class="card-body p-3">
+  <div class="flex-row d-flex flex-wrap">
+    <div id="part-details-text" class="col-lg-6 col-sm-12 ps-3 pe-3">
+      
+        <h6 data-testid="section-name-3831">
+          Cover
+        </h6>
+        <table class="table table-sm">
+          <tbody>
+            
+              <tr>
+                <th class="line-header line-header-indent-1" data-testid="line-header-3832">
+                  Colour(s):
+                </th>
+                <td class="card-text" data-testid="card-text-id-3832">
+                  Black
+                </td>
+              </tr>
+            
+              <tr>
+                <th class="line-header line-header-indent-1" data-testid="line-header-3833">
+                  Material:
+                </th>
+                <td class="card-text" data-testid="card-text-id-3833">
+                  Synthetic/Polymer
+                </td>
+              </tr>
+            
+          </tbody>
+        </table>
+      
+        <h6 data-testid="section-name-3840">
+          Size of document
+        </h6>
+        <table class="table table-sm">
+          <tbody>
+            
+              <tr>
+                <th class="line-header line-header-indent-1" data-testid="line-header-3841">
+                  Format data:
+                </th>
+                <td class="card-text" data-testid="card-text-id-3841">
+                  ID3 (125 x 88 mm)
+                </td>
+              </tr>
+            
+              <tr>
+                <th class="line-header line-header-indent-1" data-testid="line-header-3843">
+                  Corners:
+                </th>
+                <td class="card-text" data-testid="card-text-id-3843">
+                  Round
+                </td>
+              </tr>
+            
+          </tbody>
+        </table>
+      
+        <h6 data-testid="section-name-3822">
+          General data document
+        </h6>
+        <table class="table table-sm">
+          <tbody>
+            
+              <tr>
+                <th class="line-header line-header-indent-1" data-testid="line-header-3823">
+                  Status document:
+                </th>
+                <td class="card-text" data-testid="card-text-id-3823">
+                  Personalised Specimen
+                </td>
+              </tr>
+            
+          </tbody>
+        </table>
+      
+    </div>
+    <div class="col-lg-6 col-sm-12" id="part-details-image">
+      <div class="card image-wrapper-card">
+        <img class="detail-page-img" src="/media/documents/269/8c95f23c-9414-40cc-ac40-ec4b7eea218e-10269-image.jpg" alt="Section image" section="section-">
+      </div>
+    </div>
+  </div>
+  <div class="image-modal">
+  </div>
+</div>
+</div>
+  </div>
+
+      </div>
+    </div>
+  </main>
+  <script src="/static/core/js/base.188cb68f3053.js" nonce=""></script>
+
+    <div id="full-screen-modal" class="full-screen-modal">
+    </div>
+    <div id="image-modal" class="image-modal">
+      <div>
+        <div class="text-center">
+          <span class="m-2">
+            <i role="button" id="close-img" class="fas fa-times"></i>
+          </span>
+        </div>
+        <div class="d-flex">
+          <div class="d-flex m-auto">
+            <span class="m-2">
+              
+                <i role="button" id="previous-img" class="fas fa-arrow-left img-left-btn"></i>
+              
+            </span>
+          </div>
+          <img id="img-zoomed" alt="zoomed-in image of document section" src="" data-toggle="tooltip" title="Klik om fullscreen in/uit te schakelen" data-placement="bottom">
+          <div class="d-flex m-auto">
+            <span class="m-2">
+              
+                <i role="button" id="next-img" class="fas fa-arrow-right img-right-btn"></i>
+              
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="scrollable-image-modal" class="image-modal">
+      <div>
+        <div class="w-100 d-flex">
+          <div class="flex-column align-self-center previous-button px-2">
+            <i class="fas fa-chevron-left fa-w-16 fa-1x pointer"></i>
+          </div>
+          <div class="flex-column position-relative">
+            <div class="position-absolute flex-column w-100">
+              <i class="fas fa-window-close float-right p-3 modal-close pointer"></i>
+            </div>
+            <img src="">
+          </div>
+          <div class="flex-column align-self-center next-button px-2">
+            <i class="my-2 fas fa-chevron-right pointer"></i>
+          </div>
+        </div>
+      </div>
+    </div>
+    
+
+
+
+
+
+  
+
+</body></html>
