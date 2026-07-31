@@ -380,6 +380,104 @@ EVIDENCIAS_DIR: Path = Path(
     os.environ.get("AKP_EVIDENCIAS_DIR", PROJECT_DIR / "evidencias")
 )
 
+# Se True, baixa as IMAGENS DE REFERÊNCIA de cada modelo (reação UV e marcas de
+# segurança) da página de detalhe, além do print da página inteira.
+#
+# POR QUE ISSO EXISTE (2026-07-31): o print full_page comprova "o site diz que
+# este modelo é de 2025". Não comprova NADA sobre o documento que está sendo
+# analisado. Foi assim que um passaporte falso passou pela conferência humana:
+# a marca de segurança presente no documento pertencia a um modelo mais NOVO do
+# que a data de emissão declarada — anacronismo invisível sem a referência
+# oficial ao lado para comparar.
+#
+# A página /document-details/{id} publica a imagem da reação UV e das marcas de
+# segurança daquele modelo específico. Baixando-as, o card passa a levar a
+# referência oficial junto da captura do documento, e o analista faz no card a
+# mesma comparação que hoje só dá pra fazer abrindo o EdisonTD à mão.
+#
+# IMPORTANTE: a automação NÃO conclui "é falso". Ela junta a prova (imagem
+# capturada + referência oficial + data de emissão declarada) e deixa a
+# contradição visível. A conclusão continua sendo de quem tem autoridade para
+# concluir — o que é mais defensável num processo do que um veredito automático.
+#
+# Custo: até ~3 requisições extra por modelo, na mesma sessão já autenticada.
+EDISON_BAIXAR_IMAGENS: bool = (
+    os.environ.get("AKP_EDISON_BAIXAR_IMAGENS", "true").lower() == "true"
+)
+# Teto de imagens de referência por modelo. Modelos ricos chegam a 8+ marcas de
+# segurança; anexar todas incha o card sem ajudar. As primeiras já bastam para
+# a comparação, e o link da fonte fica no card para quem quiser ver o resto.
+EDISON_MAX_IMAGENS_REFERENCIA: int = int(
+    os.environ.get("AKP_EDISON_MAX_IMAGENS_REFERENCIA", "4")
+)
+
+# Se um país roteado para o PRADO voltar SEM NENHUM documento, tenta o EdisonTD.
+#
+# POR QUE ISSO EXISTE (2026-07-31): `PAISES_PRADO` manda 62 países — UE, EEA,
+# micro-estados, candidatos e parceiros bilaterais, incluindo LUX —
+# exclusivamente para o PRADO, e o PRADO está bloqueado por bot-check (limitação
+# conhecida, xfail em tests/test_prado_edisontd_smoke.py). Sem fallback, TODO
+# card desses países nasce cego: sem ano de referência, sem link verificável, sem
+# print e sem imagens de reação UV/marcas de segurança.
+# Constatado em disco: os 31 países que já chegaram a ser consultados estão em
+# prado_paises_novos.json com `total: 0` — nenhum documento, em nenhum deles.
+#
+# E o card não conseguia nem AVISAR: quando o scraping falha, o relatório do
+# PRADO grava `"fonte": "prado"` como se houvesse resposta, então o card dizia
+# "Fonte do ano: nenhuma" em vez de "PRADO inacessível".
+#
+# A divisão "EdisonTD = só países fora da UE" era CONVENÇÃO NOSSA, não limitação
+# da fonte. VERIFICADO AO VIVO (2026-07-31): o EdisonTD lista 230 países,
+# incluindo Luxembourg (/document-type-browser/521, 49 modelos), França,
+# Alemanha, Itália, Portugal, Espanha, Holanda e Polônia. Modelos de LUX
+# publicam "UV reaction front/back" e "Security feature back (1)/(2)" — exatamente
+# a evidência que faltava. O Brasil, aliás, tem presença nas DUAS fontes (ver a
+# docstring do país-canário em tests/test_prado_edisontd_smoke.py), o que já
+# mostrava que as fontes se sobrepõem.
+#
+# O consumo já tolera overlap: `_anos_sugeridos_por_pais` lê os dois relatórios
+# e mantém o ano MAIOR, e `_carregar_paises_confirmados_externamente` usa
+# setdefault. Então o fallback não cria conflito de dados.
+#
+# Custo: só dispara para países que voltaram vazios, ou seja, nada a perder.
+EDISON_FALLBACK_PRADO: bool = (
+    os.environ.get("AKP_EDISON_FALLBACK_PRADO", "true").lower() == "true"
+)
+# Teto de páginas de detalhe abertas por país. 0 = sem limite.
+#
+# Puramente cinto de segurança contra catálogo gigante — NÃO é a otimização.
+#
+# CUIDADO (2026-07-31): este teto já causou um bug real. Com 12, a Austrália
+# (33 passaportes catalogados) tinha só os 12 PRIMEIROS da página lidos, e o
+# "ano de referência" saía como o mais alto entre esses 12 — não entre os 33. A
+# ordem da página NÃO é por recência, então o card podia afirmar com confiança
+# um ano desatualizado. Um teto que corta em silêncio é pior que nenhum teto
+# quando o resultado é uma afirmação sobre "o modelo mais recente".
+#
+# Agora é folgado o suficiente para não truncar na prática, e o truncamento,
+# quando ocorre, emite WARNING e marca a entrada como parcial.
+EDISON_MAX_MODELOS_DETALHE: int = int(
+    os.environ.get("AKP_EDISON_MAX_MODELOS_DETALHE", "60")
+)
+
+# Para quantos modelos baixar print + imagens de referência, por país.
+#
+# POR QUE ISSO É SEPARADO DO TETO ACIMA: ler o ano é barato (carregar a página e
+# ler texto); o caro é o screenshot full_page e os downloads de imagem full-res.
+# E só o passaporte de ANO MAIS ALTO vira referência no card (ver
+# `_anos_sugeridos_por_pais`) — as imagens de todos os outros nunca chegam a
+# card nenhum.
+#
+# Então o fluxo é em duas passadas: lê o ano de TODOS os passaportes (garante que
+# "mais recente" é verdade) e baixa evidência só dos N mais recentes. Isso é ao
+# mesmo tempo mais correto e MAIS RÁPIDO que baixar tudo de um subconjunto.
+#
+# 2 em vez de 1 dá margem: se o modelo mais recente não publicar imagens, o
+# segundo mais recente ainda oferece material de comparação.
+EDISON_MODELOS_COM_EVIDENCIA: int = int(
+    os.environ.get("AKP_EDISON_MODELOS_COM_EVIDENCIA", "2")
+)
+
 # ─── CONSULTA IA WEB (3º nível — fallback quando PRADO/EdisonTD/OCR falham) ──
 # Usado só depois que PRADO, EdisonTD (nível país) ou o OCR do próprio
 # arquivo (nível documento) não conseguem determinar o ano/modelo. Faz uma
@@ -415,6 +513,16 @@ ANOTACAO_DIR = Path(os.environ.get("AKP_ANOTACAO_DIR", PROJECT_DIR / "para_anota
 ANOTACAO_CONCLUIDO_DIR = ANOTACAO_DIR / "concluido"
 # Subpasta para onde o watcher move o PSD após anexar com sucesso no Jira.
 ANOTACAO_ENVIADO_DIR = ANOTACAO_DIR / "enviado"
+# Subpasta para PSDs cujo card no Jira não existe mais (deletado) ou está
+# inacessível — falha PERMANENTE, retentar não resolve.
+#
+# Existe porque o watcher tratava toda falha como temporária: deixava o PSD e o
+# mapeamento no lugar e tentava de novo a cada ciclo, para sempre. Com um card
+# deletado (cenário real em 2026-07-31: TP-136 foi apagado durante a limpeza
+# de cards antigos), isso virava erro repetido indefinidamente no log e um
+# arquivo que nunca saía de `concluido/`. Agora esses casos são separados para
+# revisão humana, e o log diz uma vez o que aconteceu.
+ANOTACAO_ORFAO_DIR = ANOTACAO_DIR / "sem_card"
 # Sidecars JSON {stem}.json = {"issue_key": ...} gravados por
 # `/anotacao/registrar-mapa` — ligam o rascunho PSD ao card do Jira criado
 # em paralelo (o issue_key só existe depois que `Cria Issue Jira` retorna).
@@ -434,6 +542,7 @@ def garantir_diretorios() -> None:
         ANOTACAO_DIR,
         ANOTACAO_CONCLUIDO_DIR,
         ANOTACAO_ENVIADO_DIR,
+        ANOTACAO_ORFAO_DIR,
         ANOTACAO_MAPA_DIR,
     ]:
         d.mkdir(parents=True, exist_ok=True)

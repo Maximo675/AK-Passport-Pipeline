@@ -359,6 +359,69 @@ def _extrair_bmp_uv_zip(zip_path: Path) -> Optional[bytes]:
     return None
 
 
+def _campos_ocr_do_zip(zip_path: Path) -> dict:
+    """
+    Lê os campos declarados pelo próprio documento no ``OcrJsonOut_*.json``.
+
+    POR QUE ISSO VAI PRO CARD (2026-07-31)
+    --------------------------------------
+    A DATA DE EMISSÃO declarada é o que dá sentido às imagens de referência.
+    Sozinha, a referência oficial só diz "o modelo mais recente deste país é de
+    2025". Junto com a data de emissão do documento, permite a pergunta que
+    detecta falsificação: *este documento poderia ter sido emitido nesta data,
+    exibindo esta marca de segurança?* Se a marca só existe em modelo posterior
+    à data declarada, há anacronismo.
+
+    Foi assim que uma falsificação foi pega na conferência manual. Hoje a data
+    de emissão não aparece em nenhum lugar do card — `atualizar_anos_ocr`
+    (db_tasks.py) lê `DATE_ISSUE`, extrai só o ano e descarta a string. Aqui
+    lemos direto do ZIP de origem, que o gap já referencia em `zip_path`: não
+    exige coluna nova no banco nem arquivo paralelo pra manter em sincronia.
+
+    Returns:
+        {"date_issue": str|None, "date_expiry": str|None, "modelo_ocr": str|None}
+        Campos ausentes viram None. Nunca levanta exceção — ZIP corrompido ou
+        OCR malformado não pode derrubar a listagem de gaps.
+    """
+    vazio = {"date_issue": None, "date_expiry": None, "modelo_ocr": None}
+    if not zip_path or not Path(zip_path).is_file():
+        return vazio
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            for name in zf.namelist():
+                if "OcrJsonOut" not in name or not name.endswith(".json"):
+                    continue
+                try:
+                    data = json.loads(zf.read(name))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    # Mesmo motivo documentado em db_tasks._ano_do_ocr_json:
+                    # OCR de captura ruim grava bytes inválidos às vezes.
+                    continue
+                if not isinstance(data, dict):
+                    continue
+
+                def _limpa(chave: str) -> Optional[str]:
+                    val = str(data.get(chave, "") or "").strip()
+                    if not val or val.upper() in ("ND", "N/D", "NULL", "NONE"):
+                        return None
+                    return val[:60]
+
+                achado = {
+                    "date_issue": _limpa("DATE_ISSUE"),
+                    "date_expiry": _limpa("DATE_EXPIRY"),
+                    "modelo_ocr": _limpa("MODELO"),
+                }
+                # Só aceita se ALGUM campo veio preenchido. ZIPs com mais de um
+                # OcrJsonOut existem, e o primeiro pode estar todo 'ND' — parar
+                # nele mostraria "N/D" no card enquanto o dado real está no
+                # próximo. Mesma varredura completa que db_tasks já faz.
+                if any(achado.values()):
+                    return achado
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return vazio
+    return vazio
+
+
 def _encode_image(data: bytes, filename: str, cod: str, subtipo: str) -> dict:
     """Converte bytes de imagem BMP para JPEG base64 (compatível com GPT-4o)."""
     try:
@@ -509,39 +572,108 @@ def _anos_sugeridos_por_pais() -> dict:
     """
     sugestoes: dict = {}
 
+    def _prefere(novo: dict, atual: dict) -> bool:
+        """
+        Decide se `novo` substitui `atual` quando o país aparece nas duas fontes.
+
+        Ordem de preferência, e o porquê de cada degrau:
+          1. Ter ano vence não ter — o ano é o que permite o confronto com a data
+             de emissão declarada, que é o teste de anacronismo.
+          2. Entre dois com ano, o mais recente (heurística original: o analista
+             abre o país e pega o modelo mais novo).
+          3. Entre dois sem ano, o que traz mais imagens de referência — sem ano,
+             o valor do registro é justamente o material de comparação.
+
+        Antes isto era `melhor["ano"] > atual["ano"]`, que estouraria em
+        TypeError agora que `ano` pode ser None.
+        """
+        a_novo, a_atual = novo.get("ano"), atual.get("ano")
+        if (a_novo is None) != (a_atual is None):
+            return a_atual is None
+        if a_novo is not None:
+            return a_novo > a_atual
+        return len(novo.get("imagens_referencia") or {}) > len(
+            atual.get("imagens_referencia") or {}
+        )
+
     def _ler(path: Path, nome_fonte: str) -> None:
         if not path.exists():
             return
         try:
             dados = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             return
+        def _entrada(doc: dict) -> dict:
+            return {
+                "ano": doc.get("ano_inicio") if isinstance(doc.get("ano_inicio"), int) else None,
+                "modelo": doc.get("modelo") or doc.get("tipo_desc"),
+                "fonte": nome_fonte,
+                # Trilha de evidência — o que permite auditar a afirmação em vez
+                # de confiar nela.
+                "url_fonte": doc.get("url_fonte") or doc.get("url"),
+                "print_evidencia": doc.get("print_evidencia"),
+                "verificado_em": doc.get("verificado_em"),
+                # Imagens oficiais do modelo (reação UV + marcas de segurança).
+                # `.get` com default porque entradas antigas do
+                # edison_cache.json não têm a chave — o cache não é invalidado
+                # por mudança de schema.
+                "imagens_referencia": doc.get("imagens_referencia") or {},
+            }
+
         for alpha3, info in dados.items():
             if not isinstance(info, dict):
                 continue
-            melhor = None
+
+            # A EVIDÊNCIA NÃO DEPENDE DO ANO.
+            #
+            # BUG ENCONTRADO EM PRODUÇÃO (2026-07-31): antes, `melhor` só era
+            # criado dentro de `if isinstance(ano, int)`. Consequência: um país
+            # cujos modelos não publicam ano ficava FORA deste dicionário — e aí
+            # o card perdia TUDO, não só o ano: sem link verificável, sem print,
+            # sem as imagens de reação UV e marcas de segurança. E o
+            # /jira/anexar-evidencia saía pelo early-return `if not sug`.
+            #
+            # Constatado com a Albânia: 9 passaportes catalogados, 12 imagens de
+            # referência baixadas com sucesso, e nada chegava ao card. O campo
+            # "Model" do ALB é "005 - e-Passport." — sem ano nenhum, e a página
+            # inteira não tem nenhum ano (verificado ao vivo em
+            # /document-details/6143). Não é falha de extração: a fonte não
+            # publica esse dado para esses modelos.
+            #
+            # As imagens seguem valendo sem o ano: continuam permitindo comparar
+            # a marca capturada com a marca legítima. Perder a evidência porque
+            # falta um metadado seria jogar fora justamente o que a PF pediu.
+            melhor_com_ano = None
+            melhor_sem_ano = None
+
             for doc in info.get("documentos") or []:
                 desc = (doc.get("tipo_desc") or "").lower()
                 # Só passaportes — carteira de habilitação, visto e afins não
-                # servem de referência para o ano de um passaporte novo.
+                # servem de referência para um passaporte novo.
                 if "passport" not in desc and "passaporte" not in desc:
                     continue
-                ano = doc.get("ano_inicio")
-                if isinstance(ano, int) and (melhor is None or ano > melhor["ano"]):
-                    melhor = {
-                        "ano": ano,
-                        "modelo": doc.get("modelo") or doc.get("tipo_desc"),
-                        "fonte": nome_fonte,
-                        # Trilha de evidência — o que permite auditar a
-                        # afirmação em vez de confiar nela.
-                        "url_fonte": doc.get("url_fonte") or doc.get("url"),
-                        "print_evidencia": doc.get("print_evidencia"),
-                        "verificado_em": doc.get("verificado_em"),
-                    }
-            if melhor is not None:
-                atual = sugestoes.get(alpha3.upper())
-                if atual is None or melhor["ano"] > atual["ano"]:
-                    sugestoes[alpha3.upper()] = melhor
+
+                cand = _entrada(doc)
+                if cand["ano"] is not None:
+                    if melhor_com_ano is None or cand["ano"] > melhor_com_ano["ano"]:
+                        melhor_com_ano = cand
+                else:
+                    # Sem ano para desempatar, prefere o modelo com MAIS imagens
+                    # de referência — é o que rende mais material de comparação.
+                    if (
+                        melhor_sem_ano is None
+                        or len(cand["imagens_referencia"])
+                        > len(melhor_sem_ano["imagens_referencia"])
+                    ):
+                        melhor_sem_ano = cand
+
+            melhor = melhor_com_ano or melhor_sem_ano
+            if melhor is None:
+                continue
+
+            atual = sugestoes.get(alpha3.upper())
+            if atual is None or _prefere(melhor, atual):
+                sugestoes[alpha3.upper()] = melhor
 
     _ler(REPORTS_DIR / "edison_paises.json", "EdisonTD")
     _ler(REPORTS_DIR / "prado_paises_novos.json", "PRADO")
@@ -687,6 +819,9 @@ def gaps_oracle() -> dict:
             ano_treinado = treinados.get((cod, tipo.upper(), subtipo))
             fonte_confirmacao = confirmados_externamente.get(cod)
             sug = sugestoes_ano.get(cod) or {}
+            # Campos declarados pelo próprio documento (data de emissão etc.),
+            # lidos do ZIP de origem que este gap já referencia.
+            campos_ocr = _campos_ocr_do_zip(Path(zip_origem)) if zip_origem else {}
 
             gaps.append({
                 "cod": cod,
@@ -712,6 +847,18 @@ def gaps_oracle() -> dict:
                 "print_fonte_externa": sug.get("print_evidencia"),
                 "verificado_em": sug.get("verificado_em"),
                 "hash_perceptual": doc.get("hash"),
+                # Imagens OFICIAIS do modelo de referência (reação UV + marcas
+                # de segurança), baixadas da fonte. É o que permite comparar a
+                # marca capturada com a marca legítima — ver
+                # EDISON_BAIXAR_IMAGENS em config.py.
+                "imagens_referencia_externa": list(
+                    (sug.get("imagens_referencia") or {}).keys()
+                ),
+                # O que o PRÓPRIO DOCUMENTO declara. Confrontado com o ano de
+                # referência acima, é o que revela anacronismo de marca de
+                # segurança. Ver _campos_ocr_do_zip.
+                "date_issue_ocr": campos_ocr.get("date_issue"),
+                "date_expiry_ocr": campos_ocr.get("date_expiry"),
                 # Se o país já foi confirmado pelo PRADO ou EdisonTD como
                 # emissor real desse tipo de documento — dá mais confiança de
                 # que é modelo novo de verdade, não erro de captura.
@@ -1384,34 +1531,164 @@ def anexar_evidencia_jira(issue_key: str, cod: str) -> dict:
 
     anexados: list = []
 
+    # Anexos que falham individualmente NÃO podem abortar o endpoint.
+    #
+    # `_anexar_arquivo_jira` levanta HTTPException em qualquer erro do Jira
+    # (413 por tamanho, 429 por rate limit...). Sem isolamento, uma única imagem
+    # recusada faria o endpoint responder 502 e o resumo de procedência do item
+    # 3 — o registro PERMANENTE, o que sobra se os anexos de imagem se
+    # perderem — nunca seria criado. O risco é concreto: são imagens em
+    # resolução cheia (2100x1467), várias por card. O docstring acima promete
+    # "anexa o que existir; não falha"; isto é o que cumpre a promessa.
+    falhas: list = []
+
+    def _tenta_anexar(nome: str, dados: bytes, mime: str) -> bool:
+        try:
+            _anexar_arquivo_jira(issue_key, nome, dados, mime)
+            anexados.append(nome)
+            return True
+        except HTTPException as exc:
+            falhas.append({"arquivo": nome, "erro": str(exc.detail)})
+            return False
+
     # 1) Print da página da fonte.
     caminho_print = sug.get("print_evidencia")
+    print_anexado = False
     if caminho_print and Path(caminho_print).is_file():
         dados = Path(caminho_print).read_bytes()
         nome = f"{cod_upper}_evidencia_{sug.get('fonte', 'fonte')}.png"
-        _anexar_arquivo_jira(issue_key, nome, dados, "image/png")
-        anexados.append(nome)
+        print_anexado = _tenta_anexar(nome, dados, "image/png")
 
-    # 2) Resumo em texto — legível sem abrir imagem, e serve de registro
+    # 2) Imagens de referência do modelo (reação UV + marcas de segurança).
+    #
+    #    POR QUE ISSO É O ANEXO MAIS IMPORTANTE (2026-07-31): o print do item 1
+    #    prova o que o SITE diz. Estas imagens são o que permite comparar com o
+    #    DOCUMENTO. Um passaporte falso já passou pela conferência humana porque
+    #    a marca de segurança que ele exibia pertencia a um modelo mais NOVO que
+    #    a data de emissão declarada — anacronismo que só aparece com a
+    #    referência oficial ao lado.
+    #
+    #    O nome do arquivo carrega o rótulo do capítulo na fonte ("UV reaction
+    #    front", "Security feature (3)") para que o analista saiba exatamente o
+    #    que está olhando sem precisar voltar ao site.
+    imagens_ref = sug.get("imagens_referencia") or {}
+    imagens_anexadas: list = []
+    ausentes_no_disco: list = []
+    nomes_usados: set = set()
+    for rotulo, caminho in imagens_ref.items():
+        if not caminho or not Path(caminho).is_file():
+            ausentes_no_disco.append(rotulo)
+            continue
+        try:
+            dados_img = Path(caminho).read_bytes()
+        except OSError:
+            ausentes_no_disco.append(rotulo)
+            continue
+        sufixo = Path(caminho).suffix.lower() or ".jpg"
+        mime = {
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(sufixo, "image/jpeg")
+        slug = re.sub(r"[^a-z0-9]+", "_", rotulo.lower()).strip("_")[:60] or "referencia"
+        # Dois capítulos podem ter o MESMO rótulo (ex.: dois "UV reaction" numa
+        # página que não distingue frente/verso). Sem desambiguar, o segundo
+        # sobrescreveria o anexo do primeiro no card e a evidência se perderia.
+        nome_img = f"{cod_upper}_referencia_{slug}{sufixo}"
+        n = 2
+        while nome_img in nomes_usados:
+            nome_img = f"{cod_upper}_referencia_{slug}_{n}{sufixo}"
+            n += 1
+        nomes_usados.add(nome_img)
+        if _tenta_anexar(nome_img, dados_img, mime):
+            imagens_anexadas.append(rotulo)
+
+    # 3) Resumo em texto — legível sem abrir imagem, e serve de registro
     #    permanente da procedência caso o anexo de imagem se perca.
+    if imagens_anexadas:
+        bloco_imagens = (
+            "\nIMAGENS DE REFERÊNCIA ANEXADAS\n"
+            "------------------------------\n"
+            + "".join(f"  - {r}\n" for r in imagens_anexadas)
+            + "\nSão as imagens OFICIAIS do modelo de referência, publicadas pela\n"
+              "fonte. Compare-as com a captura do documento analisado.\n\n"
+              "O QUE PROCURAR: se uma marca de segurança presente no documento só\n"
+              "existe em um modelo POSTERIOR à data de emissão declarada, há\n"
+              "anacronismo — o documento não pode ter sido emitido na data que\n"
+              "afirma. Foi exatamente assim que uma falsificação foi identificada\n"
+              "na conferência manual.\n"
+        )
+    elif imagens_ref:
+        # A fonte PUBLICOU imagens, mas nenhuma chegou ao card. Não é a mesma
+        # coisa que "a fonte não tem" — e a diferença importa num documento que
+        # vai para a DPF. Causa típica: a API roda em máquina diferente da que
+        # fez o scrape, e os caminhos gravados no relatório são absolutos.
+        bloco_imagens = (
+            "\nIMAGENS DE REFERÊNCIA — INDISPONÍVEIS NESTA INSTÂNCIA\n"
+            "-----------------------------------------------------\n"
+            f"A fonte publica {len(imagens_ref)} imagem(ns) para este modelo "
+            "(reação UV\ne/ou marcas de segurança), mas nenhuma pôde ser anexada "
+            "aqui.\n\n"
+            "Capítulos existentes na fonte:\n"
+            + "".join(f"  - {r}\n" for r in imagens_ref)
+            + "\nIsto é uma limitação DESTA execução, não ausência de evidência: "
+              "abra a\nURL acima para ver as imagens no site. Se este erro "
+              "persistir, verifique se\no diretório de evidências está acessível "
+              "à API.\n"
+        )
+    else:
+        bloco_imagens = (
+            "\nIMAGENS DE REFERÊNCIA\n"
+            "---------------------\n"
+            "A fonte não publica imagens de reação UV ou marcas de segurança\n"
+            "para este modelo. A comparação precisa ser feita abrindo a URL\n"
+            "acima manualmente.\n"
+        )
+
+    # Distingue "a fonte não publica o ano" de "não conseguimos ler". Para a
+    # Albânia, por exemplo, o campo Model é "005 - e-Passport." e a página não
+    # traz nenhum ano (verificado ao vivo em /document-details/6143). As imagens
+    # de referência seguem válidas, e o card não deve sugerir falha nossa.
+    if sug.get("ano") is not None:
+        linha_ano = f"Ano de referência: {sug['ano']}\n"
+        nota_ano = (
+            "O ano acima é o do PASSAPORTE MAIS RECENTE catalogado para este país\n"
+            "na fonte oficial indicada. É uma REFERÊNCIA, não leitura direta do\n"
+            "documento capturado no bucket — a fonte externa identifica modelos\n"
+            "por numeração própria, sem correspondência direta com o subtipo do\n"
+            "nosso banco. O ano definitivo deve ser confirmado na anotação.\n\n"
+        )
+    else:
+        linha_ano = (
+            "Ano de referência: NÃO PUBLICADO pela fonte para este modelo\n"
+        )
+        nota_ano = (
+            "A fonte NÃO publica ano para este modelo — o campo de modelo dela\n"
+            "não traz data (ex.: '005 - e-Passport.'). Isto NÃO é falha de\n"
+            "leitura da automação, e não invalida o resto: as imagens de\n"
+            "referência abaixo continuam servindo para comparar as marcas de\n"
+            "segurança do documento com as do modelo legítimo.\n\n"
+            "Sem o ano da fonte, o confronto com a data de emissão declarada\n"
+            "precisa ser feito pelo analista, a partir das imagens.\n\n"
+        )
+
     resumo = (
         "EVIDÊNCIA DE FONTE EXTERNA\n"
         "==========================\n\n"
         f"País (Alpha-3)   : {cod_upper}\n"
         f"Fonte            : {sug.get('fonte')}\n"
         f"Modelo de referência: {sug.get('modelo')}\n"
-        f"Ano de referência: {sug.get('ano')}\n"
-        f"URL verificável  : {sug.get('url_fonte')}\n"
-        f"Verificado em    : {sug.get('verificado_em')}\n\n"
-        "COMO INTERPRETAR\n"
+        + linha_ano
+        + f"URL verificável  : {sug.get('url_fonte')}\n"
+        f"Verificado em    : {sug.get('verificado_em')}\n"
+        + bloco_imagens
+        + "\nCOMO INTERPRETAR\n"
         "----------------\n"
-        "O ano acima é o do PASSAPORTE MAIS RECENTE catalogado para este país\n"
-        "na fonte oficial indicada. É uma REFERÊNCIA, não leitura direta do\n"
-        "documento capturado no bucket — a fonte externa identifica modelos\n"
-        "por numeração própria, sem correspondência direta com o subtipo do\n"
-        "nosso banco. O ano definitivo deve ser confirmado na anotação.\n\n"
-        "Esta é a mesma heurística usada na análise manual: abrir o país na\n"
-        "fonte e tomar o modelo mais recente como referência.\n"
+        + nota_ano
+        + "Esta é a mesma heurística usada na análise manual: abrir o país na\n"
+        "fonte e tomar o modelo mais recente como referência.\n\n"
+        "A automação NÃO conclui autenticidade. Ela reúne a prova e deixa\n"
+        "eventuais contradições visíveis; a conclusão é do analista.\n"
     )
     nome_resumo = f"{cod_upper}_evidencia_procedencia.txt"
     _anexar_arquivo_jira(
@@ -1422,10 +1699,20 @@ def anexar_evidencia_jira(issue_key: str, cod: str) -> dict:
     return {
         "issue_key": issue_key,
         "cod": cod_upper,
-        "anexado": True,
+        # Derivado do que REALMENTE foi anexado. Fixar `True` aqui reportaria
+        # sucesso mesmo com todos os anexos recusados pelo Jira.
+        "anexado": bool(anexados),
         "arquivos": anexados,
         "url_fonte": sug.get("url_fonte"),
-        "print_disponivel": bool(caminho_print and Path(caminho_print).is_file()),
+        # "existe no disco" e "chegou ao card" são coisas diferentes; um print
+        # recusado pelo Jira não pode ser reportado como disponível.
+        "print_no_disco": bool(caminho_print and Path(caminho_print).is_file()),
+        "print_anexado": print_anexado,
+        "imagens_referencia": imagens_anexadas,
+        # Explícitos para que o n8n (e quem depurar) veja o que NÃO foi anexado,
+        # em vez de um sucesso silencioso e incompleto.
+        "imagens_ausentes_no_disco": ausentes_no_disco,
+        "falhas_anexo": falhas,
         "evidencias_dir": str(EVIDENCIAS_DIR),
     }
 
@@ -1465,8 +1752,25 @@ def _processar_anotacao_concluida(psd_path: Path) -> None:
 
     Sem mapeamento correspondente, o arquivo é deixado no lugar (não há
     card pra anexar ainda) e o ciclo seguinte tenta de novo.
+
+    FALHAS PERMANENTES vs TEMPORÁRIAS (corrigido 2026-07-31)
+    --------------------------------------------------------
+    Antes, qualquer falha ao anexar deixava PSD e mapeamento no lugar para
+    tentar de novo no ciclo seguinte. Isso está certo para erro de rede ou 5xx
+    do Jira, mas errado para 404/403: se o card foi DELETADO (aconteceu de
+    verdade — cards antigos apagados na limpeza), nenhuma tentativa futura vai
+    funcionar. O resultado era o mesmo erro repetido no log a cada ciclo, para
+    sempre, e um arquivo preso em `concluido/`.
+
+    Agora 404/403 movem o PSD para `sem_card/` e removem o mapeamento órfão —
+    o caso sai do loop e fica visível para tratamento humano (recriar o card e
+    reanexar manualmente, ou descartar).
     """
-    from pipeline.config import ANOTACAO_ENVIADO_DIR, ANOTACAO_MAPA_DIR  # noqa: PLC0415
+    from pipeline.config import (  # noqa: PLC0415
+        ANOTACAO_ENVIADO_DIR,
+        ANOTACAO_MAPA_DIR,
+        ANOTACAO_ORFAO_DIR,
+    )
 
     stem = psd_path.stem
     stem_busca = stem[: -len("_rascunho")] if stem.endswith("_rascunho") else stem
@@ -1483,6 +1787,39 @@ def _processar_anotacao_concluida(psd_path: Path) -> None:
     try:
         conteudo = psd_path.read_bytes()
         _anexar_arquivo_jira(issue_key, psd_path.name, conteudo, "image/vnd.adobe.photoshop")
+    except HTTPException as exc:
+        # 404 = card inexistente; 403 = sem permissão. Ambos permanentes:
+        # tentar de novo a cada ciclo só gera ruído infinito.
+        if exc.status_code in (403, 404):
+            ANOTACAO_ORFAO_DIR.mkdir(parents=True, exist_ok=True)
+            destino = ANOTACAO_ORFAO_DIR / psd_path.name
+            psd_path.rename(destino)
+            # Guarda o contexto ao lado do arquivo, senão a informação de qual
+            # card era se perde junto com o mapeamento.
+            destino.with_suffix(destino.suffix + ".motivo.txt").write_text(
+                f"Card do Jira: {issue_key}\n"
+                f"HTTP {exc.status_code} ao anexar.\n"
+                f"Detalhe: {exc.detail}\n\n"
+                "Causa provável: o card foi deletado, ou a credencial atual não\n"
+                "tem permissão para vê-lo. Retentar não resolve — este arquivo\n"
+                "foi movido para fora do ciclo do watcher.\n\n"
+                "Ação: se a anotação ainda é válida, crie/localize o card certo e\n"
+                "anexe este PSD manualmente. Se não for mais necessária, apague.\n",
+                encoding="utf-8",
+            )
+            mapa_path.unlink(missing_ok=True)
+            print(
+                f"[watch_anotacoes] card {issue_key} inacessível (HTTP "
+                f"{exc.status_code}) — '{psd_path.name}' movido para "
+                f"{ANOTACAO_ORFAO_DIR.name}/ e retirado do ciclo de retentativa."
+            )
+            return
+        # Outros códigos (5xx, 429, etc.) são potencialmente temporários.
+        print(
+            f"[watch_anotacoes] falha temporária ({exc.status_code}) ao anexar "
+            f"'{psd_path.name}' no card {issue_key}: {exc.detail} — tenta no próximo ciclo."
+        )
+        return
     except Exception as exc:  # pylint: disable=broad-exception-caught
         print(f"[watch_anotacoes] falha ao anexar '{psd_path.name}' no card {issue_key}: {exc}")
         return

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,10 +40,14 @@ from prefect.cache_policies import NO_CACHE
 
 from pipeline.config import (
     EDISON_ATRASO_DETALHE_S,
+    EDISON_BAIXAR_IMAGENS,
     EDISON_BUSCAR_ANO_DETALHE,
     EDISON_CAPTURAR_EVIDENCIA,
     EDISON_COUNTRY_URL,
     EDISON_DOC_URL,
+    EDISON_MAX_IMAGENS_REFERENCIA,
+    EDISON_MAX_MODELOS_DETALHE,
+    EDISON_MODELOS_COM_EVIDENCIA,
     EDISON_PASS,
     EDISON_USER,
     EVIDENCIAS_DIR,
@@ -53,6 +58,15 @@ _log = logging.getLogger(__name__)
 
 EDISON_BASE  = "https://www.edisontd.nl"
 EDISON_LOGIN = f"{EDISON_BASE}/account/login/"
+
+# Termos que identificam um passaporte no `tipo_desc` do EdisonTD.
+#
+# Usado em DOIS lugares que precisam concordar: o filtro que decide de quais
+# modelos vale a pena abrir a página de detalhe (Passo 6 de `_scrape_edison`) e
+# o filtro `apenas_passaportes` de `enriquecer_paises_edisontd`. Estavam
+# duplicados como literais; se divergirem, o scraper volta a pagar página de
+# detalhe + print + downloads por documento que será descartado depois.
+_TERMOS_PASSAPORTE = ("passport", "pasaporte", "passaporte")
 
 
 # ─── MAPEAMENTO alpha3 → nome em inglês (fallback sem pycountry) ─────────────
@@ -149,10 +163,194 @@ def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
     return None
 
 
-_RE_ANO = __import__("re").compile(r"\b(19|20)\d{2}\b")
+_RE_ANO = re.compile(r"\b(19|20)\d{2}\b")
+
+# ─── IMAGENS DE REFERÊNCIA (reação UV e marcas de segurança) ─────────────────
+#
+# Rótulos CONFIRMADOS AO VIVO (2026-07-31), amostrando 8 páginas de detalhe
+# (/document-details/{6000,8500,9000,9500,10000,10200,10250,10269}). A variedade
+# real é maior do que parece à primeira vista, e cada surpresa abaixo quebraria
+# uma implementação ingênua:
+#
+#   UV       "UV reaction identity page/card (front)", "UV reaction front",
+#            "UV reaction back", "UV reaction", "Uv reactions"
+#            → o "v" minúsculo em "Uv reactions" exige case-insensitive; o "s"
+#              final exige o plural opcional no padrão.
+#
+#   MARCAS   "Security feature (1)", "Security feature (2)",
+#            "Security feature (3)", "Security feature (6)",
+#            "Security feature (8)", "Security feature front (1)",
+#            "Security feature back (3)"
+#            → a numeração NÃO é sequencial e NÃO começa em 1. Procurar por
+#              "Security feature 1"/"2" fixos retorna VAZIO EM SILÊNCIO na
+#              maioria dos modelos. Por isso capturamos todos os capítulos que
+#              casam com o padrão, em vez de slots fixos.
+#
+# Também confirmado: páginas válidas (HTTP 200) com ZERO imagens existem
+# (ex.: 10268), e algumas retornam 403. Ambos os casos precisam degradar
+# silenciosamente — um modelo sem imagem não pode derrubar o país inteiro.
+_RE_ROTULO_UV = re.compile(r"uv\s*reactions?", re.IGNORECASE)
+_RE_ROTULO_MARCA = re.compile(r"security\s+features?", re.IGNORECASE)
+
+# JS que percorre o DOM da página de detalhe e devolve (rótulo, src) de cada
+# miniatura de capítulo. Mesma técnica do Passo 5 (busca por estrutura, subindo
+# do <img> até achar o texto do capítulo) em vez de classes CSS — o site já
+# quebrou `_find_country_doc_url` uma vez por mudança de classe.
+#
+# Apesar do alt="chapter thumbnail", o src aponta para o ativo em resolução
+# cheia: a imagem UV do modelo 10269 mede 2100x1467. Serve para comparação
+# visual, não é miniatura decorativa.
+_JS_IMAGENS_CAPITULOS = """
+() => {
+  const imgs = Array.from(document.querySelectorAll('img[alt="chapter thumbnail"]'));
+  return imgs.map(img => {
+    let el = img, rotulo = null;
+    for (let k = 0; k < 5 && el; k++) {
+      el = el.parentElement;
+      if (!el) break;
+      const t = el.textContent ? el.textContent.trim().split('\\n')[0].trim() : '';
+      if (t && t.length < 70) { rotulo = t; break; }
+    }
+    return { rotulo: rotulo, src: img.getAttribute('src') };
+  }).filter(x => x.src);
+}
+"""
 
 
-def _extrair_detalhe_modelo(page, url_detalhe: str, alpha3: str) -> Optional[Dict[str, Any]]:
+def _slug_rotulo(rotulo: str) -> str:
+    """
+    Transforma o rótulo do capítulo em pedaço de nome de arquivo seguro.
+
+    "UV reaction identity page/card (front)" → "uv_reaction_identity_page_card_front"
+
+    A barra em "page/card" é o motivo pelo qual isso não é opcional: usada crua,
+    viraria separador de diretório e a gravação falharia.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "_", rotulo.lower()).strip("_")
+    return slug[:60] or "capitulo"
+
+
+def _baixar_imagens_referencia(
+    page, url_detalhe: str, alpha3: str, model_id: str
+) -> Dict[str, str]:
+    """
+    Baixa as imagens de referência (reação UV + marcas de segurança) do modelo.
+
+    O download reusa `page.context.request`, e não um cliente HTTP novo, porque
+    a sessão do Playwright já carrega os cookies do disclaimer aceito. Um
+    httpx.get() cru nesses /media/... tende a voltar 403.
+
+    A reação UV vem PRIMEIRO na ordenação, antes das marcas de segurança: ela é
+    a evidência central (foi o que revelou a falsificação), então nunca pode ser
+    a descartada quando o teto de imagens corta a lista.
+
+    Returns:
+        {rotulo_legivel: caminho_no_disco}. Dicionário VAZIO se a página não tem
+        imagens, se o download falhou ou se o toggle está desligado. Nunca
+        levanta exceção.
+    """
+    try:
+        capitulos = page.evaluate(_JS_IMAGENS_CAPITULOS)
+    except Exception as exc:
+        _log.debug("[EDISON] %s — falha ao ler capítulos de %s: %s", alpha3, url_detalhe, exc)
+        return {}
+
+    if not capitulos:
+        _log.debug("[EDISON] %s — nenhuma miniatura de capítulo em %s.", alpha3, url_detalhe)
+        return {}
+
+    # O JS devolve a miniatura mesmo sem rótulo reconhecido (subiu 5 níveis sem
+    # achar texto curto) justamente para que ela seja CONTADA aqui. Filtrar no
+    # JS deixaria esta salvaguarda inalcançável: se o layout mudar e os rótulos
+    # pararem de ser encontrados, o scraper continuaria "funcionando" e
+    # devolvendo zero imagens, sem nenhum sinal. Entradas sem rótulo não casam
+    # nenhuma das regexes abaixo, então não passam da contagem.
+    sem_rotulo = sum(1 for c in capitulos if not c.get("rotulo"))
+    if sem_rotulo:
+        _log.warning(
+            "[EDISON] %s — %d de %d miniatura(s) sem rótulo reconhecível em %s. "
+            "O heurístico de rótulo pode ter regredido (layout novo?).",
+            alpha3, sem_rotulo, len(capitulos), url_detalhe,
+        )
+
+    # UV primeiro, marcas depois; preserva a ordem original dentro de cada grupo.
+    uv = [c for c in capitulos if _RE_ROTULO_UV.search(c["rotulo"] or "")]
+    marcas = [c for c in capitulos if _RE_ROTULO_MARCA.search(c["rotulo"] or "")]
+    selecionados = (uv + marcas)[:EDISON_MAX_IMAGENS_REFERENCIA]
+
+    if not selecionados:
+        _log.debug(
+            "[EDISON] %s — %d capítulos em %s, nenhum de UV/marca. Rótulos: %s",
+            alpha3, len(capitulos), url_detalhe,
+            [c["rotulo"] for c in capitulos][:12],
+        )
+        return {}
+
+    baixadas: Dict[str, str] = {}
+    for cap in selecionados:
+        src = cap["src"]
+        url_img = src if src.startswith("http") else f"{EDISON_BASE}{src}"
+        try:
+            resp = page.context.request.get(url_img, timeout=20_000)
+            if not resp.ok:
+                _log.debug(
+                    "[EDISON] %s — HTTP %s ao baixar %r (%s).",
+                    alpha3, resp.status, cap["rotulo"], url_img,
+                )
+                continue
+            dados = resp.body()
+        except Exception as exc:
+            _log.debug("[EDISON] %s — erro ao baixar %r: %s", alpha3, cap["rotulo"], exc)
+            continue
+
+        if not dados:
+            continue
+
+        sufixo = Path(src.split("?")[0]).suffix.lower() or ".jpg"
+        if sufixo not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+            sufixo = ".jpg"
+
+        # Colisões são possíveis por dois caminhos, e a desambiguação precisa
+        # cobrir OS DOIS:
+        #   1. rótulos idênticos (dois "UV reaction" no mesmo modelo);
+        #   2. rótulos DIFERENTES que colapsam no mesmo slug — "UV reaction
+        #      (front)" e "UV reaction front" viram ambos "uv_reaction_front",
+        #      e `_slug_rotulo` ainda trunca em 60 chars.
+        # Por isso o teste de unicidade é sobre o NOME DO ARQUIVO, não sobre o
+        # rótulo: desambiguar só a chave do dict deixaria o segundo arquivo
+        # sobrescrevendo o primeiro, com duas chaves apontando pro mesmo
+        # caminho — o card anexaria a mesma imagem duas vezes, sem sinal de erro.
+        rotulo = cap["rotulo"]
+        slug_base = _slug_rotulo(rotulo)
+        slug = slug_base
+        chave = rotulo
+        n = 2
+        caminhos_usados = set(baixadas.values())
+        while True:
+            destino = EVIDENCIAS_DIR / f"{alpha3}_edisontd_{model_id}_{slug}{sufixo}"
+            if str(destino) not in caminhos_usados and chave not in baixadas:
+                break
+            slug = f"{slug_base}_{n}"
+            chave = f"{rotulo} [{n}]"
+            n += 1
+        try:
+            EVIDENCIAS_DIR.mkdir(parents=True, exist_ok=True)
+            destino.write_bytes(dados)
+            baixadas[chave] = str(destino)
+        except Exception as exc:
+            _log.debug("[EDISON] %s — falha ao gravar %s: %s", alpha3, destino, exc)
+
+    if baixadas:
+        _log.info(
+            "[EDISON] %s — %d imagem(ns) de referência do modelo %s: %s",
+            alpha3, len(baixadas), model_id, list(baixadas.keys()),
+        )
+    return baixadas
+
+
+def _extrair_detalhe_modelo(
+    page, url_detalhe: str, alpha3: str, baixar_evidencia: bool = True
+) -> Optional[Dict[str, Any]]:
     """
     Abre a página de detalhe de um modelo e extrai o campo "Model:" e o ano.
 
@@ -221,21 +419,32 @@ def _extrair_detalhe_modelo(page, url_detalhe: str, alpha3: str) -> Optional[Dic
     # da fonte — assim quem audita vê o que a automação viu, no momento em
     # que viu, sem depender do site continuar igual (ou acessível).
     caminho_print = None
-    if EDISON_CAPTURAR_EVIDENCIA:
+    model_id = url_detalhe.rstrip("/").split("/")[-1]
+    if EDISON_CAPTURAR_EVIDENCIA and baixar_evidencia:
         try:
             EVIDENCIAS_DIR.mkdir(parents=True, exist_ok=True)
-            model_id = url_detalhe.rstrip("/").split("/")[-1]
             destino = EVIDENCIAS_DIR / f"{alpha3}_edisontd_{model_id}.png"
             page.screenshot(path=str(destino), full_page=True)
             caminho_print = str(destino)
         except Exception as exc:
             _log.debug("[EDISON] %s — falha ao capturar print: %s", alpha3, exc)
 
+    # ── Imagens de referência (reação UV + marcas de segurança) ───────────────
+    # O print acima prova o que o SITE diz. Estas imagens são o que permite
+    # comparar com o DOCUMENTO analisado — ver comentário de
+    # EDISON_BAIXAR_IMAGENS em config.py.
+    imagens_referencia: Dict[str, str] = {}
+    if EDISON_BAIXAR_IMAGENS and baixar_evidencia:
+        imagens_referencia = _baixar_imagens_referencia(
+            page, url_detalhe, alpha3, model_id
+        )
+
     return {
         "modelo": modelo,
         "ano": ano,
         "url_fonte": url_detalhe,
         "print": caminho_print,
+        "imagens_referencia": imagens_referencia,
         "capturado_em": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -346,7 +555,6 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
         return None
 
     from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
-    import re as _re
 
     documentos: List[Dict[str, Any]] = []
     _dono_do_navegador = page is None
@@ -486,21 +694,65 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
         # Custo: 1 requisição extra por documento. Controlado por
         # EDISON_BUSCAR_ANO_DETALHE (desligável) e por um atraso curto entre
         # páginas, no mesmo espírito do resto do módulo.
-        if EDISON_BUSCAR_ANO_DETALHE and documentos:
-            _log.info(
-                "[EDISON] %s — buscando ano em %d página(s) de detalhe...",
-                alpha3, len(documentos),
+        # FILTRO DE TIPO ANTES DO PASSO 6 — economia de ~85-90% do custo.
+        #
+        # Medido em 2026-07-31: Luxemburgo tem 49 links `/model-browser/`, dos
+        # quais só 4-8 são passaporte. O Passo 6 abria a página de detalhe de
+        # TODOS — carteira de habilitação, visto, autorização de residência,
+        # carteira de identidade — com print full_page e até 4 downloads de
+        # imagem full-res cada, e `enriquecer_paises_edisontd` DESCARTAVA tudo
+        # isso 200 linhas depois, no filtro `apenas_passaportes`.
+        #
+        # Com o fallback PRADO → EdisonTD mandando 31 países da UE por aqui, o
+        # desperdício deixou de ser acadêmico: a estimativa era de 2-7 HORAS e
+        # ~5 GB de evidências por execução, ~90% jogado fora.
+        #
+        # O critério é o MESMO de `enriquecer_paises_edisontd` (mantidos em
+        # sincronia de propósito): se aquele filtro mudar, este precisa mudar
+        # junto, senão volta a pagar por documento que será descartado.
+        alvos_detalhe = [
+            d for d in documentos
+            if any(t in (d.get("tipo_desc") or "").lower() for t in _TERMOS_PASSAPORTE)
+        ]
+        truncado = False
+        if EDISON_MAX_MODELOS_DETALHE > 0 and len(alvos_detalhe) > EDISON_MAX_MODELOS_DETALHE:
+            _log.warning(
+                "[EDISON] %s — %d passaportes, TRUNCANDO em %d. O 'ano de "
+                "referência' passa a ser o mais alto entre os lidos, não entre "
+                "todos — pode estar DESATUALIZADO. Aumente "
+                "AKP_EDISON_MAX_MODELOS_DETALHE.",
+                alpha3, len(alvos_detalhe), EDISON_MAX_MODELOS_DETALHE,
             )
-            for doc in documentos:
-                info = _extrair_detalhe_modelo(page, doc["url_detalhe"], alpha3)
+            alvos_detalhe = alvos_detalhe[:EDISON_MAX_MODELOS_DETALHE]
+            truncado = True
+
+        if EDISON_BUSCAR_ANO_DETALHE and alvos_detalhe:
+            # ── PASSADA 1: ano de TODOS os passaportes, sem baixar evidência ──
+            #
+            # Ler o ano é barato (carregar a página + ler texto). O caro é o
+            # screenshot full_page e os downloads full-res. Separar as duas
+            # coisas é o que permite afirmar "modelo mais recente" com verdade:
+            # antes, com um teto no meio, o ano vinha do mais alto entre um
+            # SUBCONJUNTO ARBITRÁRIO (a ordem da página não é por recência), e o
+            # card afirmava com confiança um ano possivelmente desatualizado.
+            _log.info(
+                "[EDISON] %s — passada 1/2: lendo ano de %d passaporte(s) "
+                "(de %d documento(s))...",
+                alpha3, len(alvos_detalhe), len(documentos),
+            )
+            for doc in alvos_detalhe:
+                info = _extrair_detalhe_modelo(
+                    page, doc["url_detalhe"], alpha3, baixar_evidencia=False
+                )
                 if not info:
                     continue
                 doc["modelo"] = info.get("modelo")
                 doc["ano_inicio"] = info.get("ano")
-                # Trilha de evidência para auditoria no card do Jira.
                 doc["url_fonte"] = info.get("url_fonte")
-                doc["print_evidencia"] = info.get("print")
                 doc["verificado_em"] = info.get("capturado_em")
+                doc["imagens_referencia"] = {}
+                doc["print_evidencia"] = None
+                doc["ano_possivelmente_incompleto"] = truncado
                 # `tipo_desc` da listagem é só a categoria ("National
                 # Passport"). Com o campo Model o rótulo fica utilizável.
                 if info.get("modelo"):
@@ -508,10 +760,56 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
                 if EDISON_ATRASO_DETALHE_S > 0:
                     time.sleep(EDISON_ATRASO_DETALHE_S + random.uniform(0, 0.4))
 
-            com_ano = sum(1 for d in documentos if d.get("ano_inicio"))
+            com_ano = sum(1 for d in alvos_detalhe if d.get("ano_inicio"))
             _log.info(
-                "[EDISON] %s — ano obtido em %d/%d documento(s).",
-                alpha3, com_ano, len(documentos),
+                "[EDISON] %s — ano obtido em %d/%d passaporte(s).",
+                alpha3, com_ano, len(alvos_detalhe),
+            )
+
+            # ── PASSADA 2: evidência só dos modelos que virarão referência ────
+            #
+            # Só o passaporte de ano mais alto é usado como referência no card
+            # (ver `_anos_sugeridos_por_pais`), então baixar print e imagens dos
+            # outros é trabalho que nunca chega a card nenhum. Ordena por ano
+            # decrescente (sem ano vai para o fim, mas continua elegível — há
+            # países cujos modelos não publicam ano, como ALB e ARM).
+            if EDISON_CAPTURAR_EVIDENCIA or EDISON_BAIXAR_IMAGENS:
+                ordenados = sorted(
+                    alvos_detalhe,
+                    key=lambda d: (
+                        d.get("ano_inicio") is not None,
+                        d.get("ano_inicio") or 0,
+                    ),
+                    reverse=True,
+                )
+                com_evidencia = (
+                    ordenados[:EDISON_MODELOS_COM_EVIDENCIA]
+                    if EDISON_MODELOS_COM_EVIDENCIA > 0
+                    else ordenados
+                )
+                _log.info(
+                    "[EDISON] %s — passada 2/2: baixando evidência de %d "
+                    "modelo(s) (ano %s)...",
+                    alpha3, len(com_evidencia),
+                    [d.get("ano_inicio") for d in com_evidencia],
+                )
+                for doc in com_evidencia:
+                    info = _extrair_detalhe_modelo(
+                        page, doc["url_detalhe"], alpha3, baixar_evidencia=True
+                    )
+                    if not info:
+                        continue
+                    doc["print_evidencia"] = info.get("print")
+                    doc["imagens_referencia"] = info.get("imagens_referencia") or {}
+                    doc["verificado_em"] = info.get("capturado_em")
+                    if EDISON_ATRASO_DETALHE_S > 0:
+                        time.sleep(EDISON_ATRASO_DETALHE_S + random.uniform(0, 0.4))
+        elif EDISON_BUSCAR_ANO_DETALHE and documentos:
+            _log.warning(
+                "[EDISON] %s — %d documento(s) na listagem, nenhum reconhecido "
+                "como passaporte. Nenhum ano/imagem será extraído. Rótulos: %s",
+                alpha3, len(documentos),
+                [(d.get("tipo_desc") or "")[:40] for d in documentos][:8],
             )
 
     except Exception as exc:
@@ -593,6 +891,29 @@ def consultar_pais_edisontd(
         "atualizado_em": datetime.now(timezone.utc).isoformat(),
         "fonte":         "edisontd",
     }
+
+    # Resultado VAZIO não é cacheado — mesma proteção que já existe no PRADO
+    # (ver o comentário longo em consulta_documentos.py, `consultar_pais_prado`).
+    #
+    # POR QUE ISSO PASSOU A IMPORTAR AQUI (2026-07-31): antes, o EdisonTD só
+    # recebia países escolhidos justamente por terem catálogo, e cachear um
+    # vazio era inofensivo. Com o fallback PRADO → EdisonTD, os 31 países da UE
+    # passaram a entrar por este caminho — e `_scrape_edison` devolve `[]` (não
+    # `None`) também em falha TRANSITÓRIA, por exemplo quando o `<select>` de
+    # países não carrega e `_find_country_doc_url` volta vazio.
+    #
+    # Cacheando, uma indisponibilidade momentânea do EdisonTD congelaria a
+    # cobertura europeia para sempre: o país nunca mais seria reconsultado. É
+    # exatamente o bug que já foi corrigido do lado do PRADO — não vale a pena
+    # reintroduzi-lo pela porta do fallback.
+    if not documentos:
+        logger.warning(
+            "[EDISON] %s — 0 documento(s). NÃO cacheado: pode ser falha "
+            "transitória (disclaimer não dispensado, <select> de países não "
+            "carregado) e não país sem catálogo. Será tentado de novo.",
+            alpha3,
+        )
+        return entrada
 
     cache[alpha3] = entrada
     _save_cache(cache_path, cache)
@@ -692,9 +1013,10 @@ def enriquecer_paises_edisontd(
                 resultado = dict(resultado)
                 resultado["documentos"] = [
                     d for d in resultado.get("documentos", [])
-                    if "passport" in (d.get("tipo_desc") or "").lower()
-                    or "pasaporte" in (d.get("tipo_desc") or "").lower()
-                    or "passaporte" in (d.get("tipo_desc") or "").lower()
+                    if any(
+                        t in (d.get("tipo_desc") or "").lower()
+                        for t in _TERMOS_PASSAPORTE
+                    )
                 ]
                 resultado["total"] = len(resultado["documentos"])
 
@@ -731,8 +1053,33 @@ def gerar_relatorio_edisontd(
     logger = get_run_logger()
     out = Path(output_path) if output_path else REPORTS_DIR / "edison_paises.json"
     out.parent.mkdir(parents=True, exist_ok=True)
+
+    # MESCLA em vez de sobrescrever — ver a justificativa detalhada em
+    # `gerar_relatorio_prado`. Aqui o risco é ainda maior: com o fallback
+    # PRADO → EdisonTD, esta task passa a ser chamada até QUATRO vezes numa
+    # execução (países novos, fallback dos novos, pendentes, fallback dos
+    # pendentes). Sobrescrevendo, só a última leva sobreviveria no relatório.
+    consolidado: Dict[str, Any] = {}
+    if out.exists():
+        try:
+            anterior = json.loads(out.read_text(encoding="utf-8"))
+            if isinstance(anterior, dict):
+                consolidado.update(anterior)
+        # ValueError cobre JSONDecodeError E UnicodeDecodeError (arquivo com
+        # byte inválido em UTF-8 estoura no read_text, não no json.loads).
+        except (ValueError, OSError) as exc:
+            logger.warning(
+                "[EDISON] Relatório existente ilegível (%s) — será recriado. %s",
+                out, exc,
+            )
+    novos = len([a for a in (resultados or {}) if a not in consolidado])
+    consolidado.update(resultados or {})
+
     out.write_text(
-        json.dumps(resultados, ensure_ascii=False, indent=2, default=str),
+        json.dumps(consolidado, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
-    logger.info("[EDISON] Relatório salvo em %s", out)
+    logger.info(
+        "[EDISON] Relatório salvo em %s (%d país(es) no total, %d novo(s)).",
+        out, len(consolidado), novos,
+    )

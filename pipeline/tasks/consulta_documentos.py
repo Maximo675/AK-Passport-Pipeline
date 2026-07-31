@@ -593,9 +593,42 @@ def gerar_relatorio_prado(
         else REPORTS_DIR / "prado_paises_novos.json"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # MESCLA em vez de sobrescrever.
+    #
+    # POR QUE (bug encontrado em 2026-07-31): `full_pipeline` chama esta task
+    # DUAS vezes na mesma execução — uma para os países novos da planilha e
+    # outra para os países com modelo novo já cadastrados. Com `write_text` do
+    # dict recebido, a segunda chamada apagava do relatório todos os países da
+    # primeira. Como este arquivo é lido por `_anos_sugeridos_por_pais` para
+    # montar a evidência do card, o efeito era card sem ano/fonte para os
+    # países da primeira leva — sem nenhum erro em log.
+    #
+    # O relatório é um catálogo acumulativo por país, então mesclar por chave é
+    # a semântica correta. Os países desta execução sobrescrevem suas próprias
+    # entradas (dado mais recente vence); os demais são preservados.
+    consolidado: Dict[str, Any] = {}
+    if output_path.exists():
+        try:
+            anterior = json.loads(output_path.read_text(encoding="utf-8"))
+            if isinstance(anterior, dict):
+                consolidado.update(anterior)
+        # ValueError cobre JSONDecodeError E UnicodeDecodeError (arquivo com
+        # byte inválido em UTF-8 estoura no read_text, não no json.loads).
+        except (ValueError, OSError) as exc:
+            logger.warning(
+                "[PRADO] Relatório existente ilegível (%s) — será recriado. %s",
+                output_path, exc,
+            )
+    novos = len([a for a in (resultados or {}) if a not in consolidado])
+    consolidado.update(resultados or {})
+
     output_path.write_text(
-        json.dumps(resultados, ensure_ascii=False, indent=2, default=str),
+        json.dumps(consolidado, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
-    logger.info("[PRADO] Relatório salvo em: %s", output_path)
+    logger.info(
+        "[PRADO] Relatório salvo em: %s (%d país(es) no total, %d novo(s)).",
+        output_path, len(consolidado), novos,
+    )
     return output_path

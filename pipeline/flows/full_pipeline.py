@@ -41,6 +41,7 @@ from pipeline.config import (
     DB_PATH,
     DOWNLOADS_DIR,
     ERROS_PADRAO,
+    EDISON_FALLBACK_PRADO,
     IMGS_UV_DIR,
     LIST_DOWNLOAD,
     LIST_INVALIDOS,
@@ -90,6 +91,78 @@ def _etapa(logger, num: str, desc: str) -> None:
     logger.info(linha)
     logger.info("  ETAPA %s — %s", num, desc)
     logger.info(linha)
+
+
+# ─── FALLBACK PRADO → EDISONTD ────────────────────────────────────────────────
+
+def _paises_sem_resultado(resultados: dict) -> List[str]:
+    """
+    Alpha-3 que voltaram da fonte sem NENHUM documento.
+
+    `enriquecer_paises_novos` / `enriquecer_paises_edisontd` devolvem
+    `{alpha3: {"documentos": [...], "total": N, ...}}`. Um país com `total == 0`
+    não contribui com nada para `_anos_sugeridos_por_pais` — o card sai sem ano,
+    sem link, sem print e sem imagem de referência.
+    """
+    return sorted(
+        alpha3 for alpha3, r in (resultados or {}).items()
+        if not (r or {}).get("total")
+    )
+
+
+def _fallback_edisontd(logger, resultado_prado: dict, motivo: str) -> None:
+    """
+    Reconsulta no EdisonTD os países que o PRADO não conseguiu responder.
+
+    Ver a justificativa completa em `EDISON_FALLBACK_PRADO` (config.py): o PRADO
+    está bloqueado por bot-check, e sem isto todo card de país europeu nasce sem
+    evidência nenhuma.
+
+    Falha aqui é registrada e engolida de propósito: o fallback é um ganho
+    oportunista, e o pipeline não pode ser derrubado por uma segunda fonte que
+    também esteja fora do ar.
+    """
+    if not EDISON_FALLBACK_PRADO:
+        return
+
+    orfaos = _paises_sem_resultado(resultado_prado)
+    if not orfaos:
+        return
+
+    # "sem passaporte", não "sem documento": `resultado_prado` já vem filtrado
+    # por `apenas_passaportes` (consulta_documentos.py). Um país onde o PRADO
+    # respondeu, mas só com visto/identidade, também cai aqui — e o log precisa
+    # dizer a verdade sobre o que foi constatado.
+    logger.warning(
+        "  PRADO não retornou PASSAPORTE para %d país(es): %s",
+        len(orfaos), orfaos,
+    )
+    logger.info(
+        "  EdisonTD [fallback: %s] — tentando os mesmos %d país(es). "
+        "O EdisonTD cataloga países da UE (verificado 2026-07-31: 230 países, "
+        "LUX com 49 modelos); a divisão por PAISES_PRADO é convenção de "
+        "roteamento, não limitação da fonte.",
+        motivo, len(orfaos),
+    )
+    try:
+        resultado_fb = enriquecer_paises_edisontd(paises=orfaos)
+        gerar_relatorio_edisontd(resultados=resultado_fb)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("  Fallback EdisonTD falhou (segue sem ele): %s", exc)
+        return
+
+    recuperados = [a for a, r in (resultado_fb or {}).items() if (r or {}).get("total")]
+    if recuperados:
+        logger.info(
+            "  Fallback recuperou evidência para %d/%d país(es): %s",
+            len(recuperados), len(orfaos), sorted(recuperados),
+        )
+    else:
+        logger.warning(
+            "  Fallback não encontrou nada para nenhum dos %d país(es). "
+            "Os cards desses países sairão sem evidência externa.",
+            len(orfaos),
+        )
 
 
 # ─── SUB-FLOW: PROCESSAR UM PAÍS ─────────────────────────────────────────────
@@ -294,6 +367,9 @@ def ak_passport_pipeline(
                 )
                 prado_resultado = enriquecer_paises_novos(paises_novos=novos_prado)
                 gerar_relatorio_prado(resultados=prado_resultado)
+                _fallback_edisontd(
+                    logger, prado_resultado, "país desconhecido na planilha"
+                )
 
             if novos_edison:
                 logger.info(
@@ -365,6 +441,10 @@ def ak_passport_pipeline(
                     )
                     prado_resultado_docs = enriquecer_paises_novos(paises_novos=pendentes_prado)
                     gerar_relatorio_prado(resultados=prado_resultado_docs)
+                    _fallback_edisontd(
+                        logger, prado_resultado_docs,
+                        "modelo novo em país europeu já cadastrado",
+                    )
 
                 if pendentes_edison:
                     logger.info(

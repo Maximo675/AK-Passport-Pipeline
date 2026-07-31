@@ -156,3 +156,82 @@ def test_edisontd_scraper_navega_e_responde():
     assert doc.get("url", "").startswith("https://www.edisontd.nl"), (
         "URL do documento fora do domínio esperado — parsing pode estar errado."
     )
+
+
+def test_edisontd_baixa_imagens_de_referencia(tmp_path, monkeypatch):
+    """
+    Confirma que as IMAGENS DE REFERÊNCIA (reação UV + marcas de segurança)
+    estão sendo baixadas da página de detalhe, e que os arquivos gravados são
+    imagens de verdade — não uma página de erro salva com extensão .jpg.
+
+    POR QUE ESTE TESTE É ESTRITO (não xfail como o do PRADO)
+    -------------------------------------------------------
+    Esta é a evidência que permite ao analista detectar anacronismo de marca de
+    segurança (marca de modelo mais novo que a data de emissão declarada). Se o
+    EdisonTD mudar a estrutura e as imagens pararem de vir, os cards continuam
+    sendo criados normalmente — só ficam SEM a evidência principal, em silêncio.
+    Esse é exatamente o tipo de falha que precisa quebrar o CI e não passar
+    despercebida.
+
+    Verificado ao vivo (2026-07-31): os rótulos de UV variam bastante
+    ("UV reaction", "UV reaction front", "Uv reactions", ...) e a numeração das
+    marcas não é sequencial ("Security feature (3)", "(6)", "(8)"). O teste
+    afirma que ALGUMA imagem veio, sem exigir rótulo específico.
+    """
+    from pathlib import Path
+
+    from PIL import Image
+
+    from pipeline.tasks import consulta_edisontd
+    from pipeline.tasks.consulta_edisontd import _RE_ROTULO_MARCA, _RE_ROTULO_UV
+
+    # Sem isto, o teste despeja dezenas de imagens em resolução cheia (2100x1467)
+    # em PROJECT_DIR/evidencias a cada execução — o Brasil tem dezenas de
+    # modelos catalogados. Uma imagem por modelo, em diretório temporário, já
+    # exercita todo o caminho: extração do rótulo, download na sessão
+    # autenticada, gravação e validação do arquivo.
+    monkeypatch.setattr(consulta_edisontd, "EVIDENCIAS_DIR", tmp_path)
+    monkeypatch.setattr(consulta_edisontd, "EDISON_MAX_IMAGENS_REFERENCIA", 1)
+
+    documentos = _scrape_edison(CANARIO)
+    assert documentos, f"Nenhum documento extraído para '{CANARIO}'."
+
+    com_imagens = [d for d in documentos if d.get("imagens_referencia")]
+    assert com_imagens, (
+        f"Nenhum dos {len(documentos)} modelos de '{CANARIO}' trouxe imagens de "
+        "referência. Ou AKP_EDISON_BAIXAR_IMAGENS está desligado, ou o DOM da "
+        "página de detalhe mudou (os <img alt='chapter thumbnail'> deixaram de "
+        "existir), ou o /media/... passou a exigir autenticação extra."
+    )
+
+    # Valida TODOS os arquivos baixados, não só uma amostra: um rótulo que
+    # escapa do filtro ou um download que salvou HTML de erro precisa aparecer.
+    for doc in com_imagens:
+        for rotulo, caminho in doc["imagens_referencia"].items():
+            assert _RE_ROTULO_UV.search(rotulo) or _RE_ROTULO_MARCA.search(rotulo), (
+                f"Capítulo irrelevante baixado ({rotulo!r}) — o filtro de "
+                "rótulos está deixando passar imagem que não é UV nem marca de "
+                "segurança."
+            )
+            p = Path(caminho)
+            assert p.is_file(), f"Arquivo declarado mas ausente no disco: {caminho}"
+            assert p.stat().st_size > 1024, (
+                f"Arquivo suspeito de tão pequeno ({p.stat().st_size} bytes): "
+                f"{caminho}. Provável página de erro salva como imagem."
+            )
+            # Abrir com PIL é o que separa "baixou bytes" de "baixou imagem".
+            with Image.open(p) as img:
+                img.verify()
+
+    # Um modelo específico pode legitimamente não ter reação UV publicada, por
+    # isso a afirmação é sobre o conjunto: entre os modelos do país, ao menos um
+    # precisa ter trazido a UV. Se NENHUM trouxe, o filtro ou a priorização
+    # regrediram — a UV é a evidência central e vem primeiro na seleção.
+    assert any(
+        any(_RE_ROTULO_UV.search(r) for r in d["imagens_referencia"])
+        for d in com_imagens
+    ), (
+        f"{len(com_imagens)} modelo(s) de '{CANARIO}' com imagens, mas nenhuma "
+        "reação UV entre eles. Rótulos vistos: "
+        f"{sorted({r for d in com_imagens for r in d['imagens_referencia']})}"
+    )

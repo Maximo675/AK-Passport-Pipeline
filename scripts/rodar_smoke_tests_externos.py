@@ -1,4 +1,4 @@
-"""
+r"""
 Roda os smoke tests de PRADO/EdisonTD (tests/test_prado_edisontd_smoke.py) e
 avisa no Teams se algo quebrar. Pensado pra rodar agendado (Windows Task
 Scheduler) numa máquina de dev com o venv completo (Playwright instalado) —
