@@ -138,11 +138,63 @@ def _run_pipeline_bg(req: RunRequest) -> None:
 
 @app.get("/")
 def root() -> dict:
-    """Health check — retorna status do serviço e caminho do banco do generator."""
+    """
+    Health check — status do serviço e QUAIS ARQUIVOS ESTA INSTÂNCIA VÊ.
+
+    POR QUE REPORTA CAMINHOS E CONTAGENS (2026-08-06)
+    -------------------------------------------------
+    Um card da Angola saiu com o ANO preenchido e SEM as imagens de referência.
+    A migração que baixou essas imagens rodou na máquina do dev, gravando em
+    `C:\\Users\\<dev>\\akpassfilter\\evidencias` com caminho ABSOLUTO no relatório.
+    Se a API roda em outro host, ela lê outro `edison_paises.json` e não encontra
+    nenhum daqueles arquivos — e o sintoma é exatamente esse: ano sim, imagem não.
+
+    Descobrir isso exigia adivinhar. Agora basta comparar esta resposta entre a
+    máquina do dev e o host da API: se `hostname` e `relatorio_edison` diferirem,
+    a migração precisa rodar no host da API (ou os dois precisam compartilhar a
+    pasta do projeto).
+
+    `paises_com_imagens` é o número que de fato importa: é quantos países têm
+    evidência anexável DESTA instância, não do notebook de quem migrou.
+    """
+    import socket  # noqa: PLC0415
+
+    from pipeline.config import EVIDENCIAS_DIR  # noqa: PLC0415
+
+    rel_edison = REPORTS_DIR / "edison_paises.json"
+    paises = com_imagens = None
+    if rel_edison.is_file():
+        try:
+            dados = json.loads(rel_edison.read_text(encoding="utf-8"))
+            paises = len(dados)
+            com_imagens = sum(
+                1
+                for info in dados.values()
+                if isinstance(info, dict)
+                and any(
+                    (d.get("imagens_referencia") or {})
+                    for d in (info.get("documentos") or [])
+                )
+            )
+        except (ValueError, OSError):
+            paises = com_imagens = -1
+
     return {
         "service": "AK Passport Pipeline API",
         "status": "online",
         "generator_db": str(GENERATOR_DB),
+        # ── De onde ESTA instância lê ─────────────────────────────────────────
+        "hostname": socket.gethostname(),
+        "reports_dir": str(REPORTS_DIR),
+        "evidencias_dir": str(EVIDENCIAS_DIR),
+        "evidencias_dir_existe": EVIDENCIAS_DIR.is_dir(),
+        "arquivos_em_evidencias": (
+            sum(1 for _ in EVIDENCIAS_DIR.iterdir()) if EVIDENCIAS_DIR.is_dir() else 0
+        ),
+        "relatorio_edison": str(rel_edison),
+        "relatorio_edison_existe": rel_edison.is_file(),
+        "paises_no_relatorio": paises,
+        "paises_com_imagens": com_imagens,
     }
 
 
@@ -548,6 +600,71 @@ def _carregar_paises_confirmados_externamente() -> dict:
     return confirmados
 
 
+# Tradução de nomes de país para português, carregada uma única vez.
+# `None` = ainda não tentada; `False` = tentada e indisponível.
+_TRADUCAO_PT = None
+
+# Casos que o pycountry não resolve ou resolve de forma ruim para leitura humana.
+_NOME_PAIS_MANUAL: dict = {
+    "RKS": "Kosovo",   # sem código ISO oficial
+}
+
+
+def _nome_pais(alpha3: str) -> str:
+    """
+    Nome do país em português, para o card ser legível por quem não decora siglas.
+
+    POR QUE EXISTE (2026-08-06): o card identificava o país só pela sigla alpha-3
+    ("AGO", "CPV"). Quem lê o card — gestão e Polícia Federal — não
+    necessariamente sabe que AGO é Angola, e um documento de identificação de
+    fronteira que exige decodificar sigla perde leitor.
+
+    A sigla NÃO é descartada: ela continua no corpo do card e como label do Jira,
+    porque é ela que aparece nos nomes de arquivo e permite rastrear.
+
+    Degrada em camadas: português → inglês do pycountry → a própria sigla. Nunca
+    levanta exceção, porque nome bonito não pode derrubar a criação do card.
+    """
+    global _TRADUCAO_PT
+
+    codigo = (alpha3 or "").upper()
+    if codigo in _NOME_PAIS_MANUAL:
+        return _NOME_PAIS_MANUAL[codigo]
+
+    try:
+        import pycountry  # noqa: PLC0415
+    except ImportError:
+        return codigo
+
+    pais = pycountry.countries.get(alpha_3=codigo)
+    if pais is None:
+        return codigo
+    nome_en = getattr(pais, "common_name", None) or pais.name
+
+    if _TRADUCAO_PT is None:
+        _TRADUCAO_PT = False
+        try:
+            import gettext  # noqa: PLC0415
+            # O domínio mudou de nome entre versões do pycountry; tenta os dois.
+            for dominio in ("iso3166-1", "iso3166"):
+                try:
+                    _TRADUCAO_PT = gettext.translation(
+                        dominio, pycountry.LOCALES_DIR, languages=["pt"]
+                    )
+                    break
+                except FileNotFoundError:
+                    continue
+        except Exception:
+            _TRADUCAO_PT = False
+
+    if _TRADUCAO_PT:
+        try:
+            return _TRADUCAO_PT.gettext(nome_en)
+        except Exception:
+            pass
+    return nome_en
+
+
 def _anos_sugeridos_por_pais() -> dict:
     """
     Devolve {alpha3: {"ano": int, "modelo": str, "fonte": "EdisonTD"}} com o ano
@@ -572,29 +689,35 @@ def _anos_sugeridos_por_pais() -> dict:
     """
     sugestoes: dict = {}
 
-    def _prefere(novo: dict, atual: dict) -> bool:
+    def _recencia(e: dict) -> tuple:
         """
-        Decide se `novo` substitui `atual` quando o país aparece nas duas fontes.
+        Chave de recência de um modelo. Espelha `_chave_recencia` do scraper.
 
-        Ordem de preferência, e o porquê de cada degrau:
-          1. Ter ano vence não ter — o ano é o que permite o confronto com a data
-             de emissão declarada, que é o teste de anacronismo.
-          2. Entre dois com ano, o mais recente (heurística original: o analista
-             abre o país e pega o modelo mais novo).
-          3. Entre dois sem ano, o que traz mais imagens de referência — sem ano,
-             o valor do registro é justamente o material de comparação.
+        NEM ANO, NEM SEQUÊNCIA — os dois foram refutados por dados reais.
+        ---------------------------------------------------------------
+        A justificativa completa, com a tabela dos passaportes búlgaros que
+        derrubou cada hipótese, está em `_chave_recencia` (consulta_edisontd.py).
+        Em resumo: só os modelos ANTIGOS publicam ano (o "Model 1973" da Bulgária
+        ganhava por `max(ano)`), e a sequência não é cronológica (`107` é dos
+        anos 70, `011` é o atual). Sobrou o ID do registro no site, cuja ordem
+        reproduz a cronologia real.
 
-        Antes isto era `melhor["ano"] > atual["ano"]`, que estouraria em
-        TypeError agora que `ano` pode ser None.
+        Precisa ficar IDÊNTICO a `_chave_recencia`: se divergirem, a evidência é
+        baixada de um modelo e o card escolhe outro, que aparece sem imagem
+        nenhuma.
         """
-        a_novo, a_atual = novo.get("ano"), atual.get("ano")
-        if (a_novo is None) != (a_atual is None):
-            return a_atual is None
-        if a_novo is not None:
-            return a_novo > a_atual
-        return len(novo.get("imagens_referencia") or {}) > len(
-            atual.get("imagens_referencia") or {}
+        return (
+            bool(
+                re.search(
+                    r"national\s+passport", e.get("tipo_desc") or "", re.IGNORECASE
+                )
+            ),
+            e.get("model_id") or 0,
         )
+
+    def _prefere(novo: dict, atual: dict) -> bool:
+        """Se `novo` substitui `atual` quando o país aparece nas duas fontes."""
+        return _recencia(novo) > _recencia(atual)
 
     def _ler(path: Path, nome_fonte: str) -> None:
         if not path.exists():
@@ -607,6 +730,21 @@ def _anos_sugeridos_por_pais() -> dict:
             return {
                 "ano": doc.get("ano_inicio") if isinstance(doc.get("ano_inicio"), int) else None,
                 "modelo": doc.get("modelo") or doc.get("tipo_desc"),
+                # `tipo_desc` é o único campo que carrega o TIPO do documento
+                # ("National Passport — ... — 011 - ..."); `modelo` só tem
+                # "011 - descrição". `_recencia` precisa do tipo para não
+                # comparar sequência entre tipos diferentes.
+                "tipo_desc": doc.get("tipo_desc"),
+                # Sequência do modelo DENTRO do tipo — ver _recencia.
+                "modelo_seq": (
+                    doc.get("modelo_seq")
+                    if isinstance(doc.get("modelo_seq"), int)
+                    else None
+                ),
+                # ID do registro no site: desempate independente de recência.
+                "model_id": (
+                    doc.get("model_id") if isinstance(doc.get("model_id"), int) else None
+                ),
                 "fonte": nome_fonte,
                 # Trilha de evidência — o que permite auditar a afirmação em vez
                 # de confiar nela.
@@ -643,31 +781,31 @@ def _anos_sugeridos_por_pais() -> dict:
             # As imagens seguem valendo sem o ano: continuam permitindo comparar
             # a marca capturada com a marca legítima. Perder a evidência porque
             # falta um metadado seria jogar fora justamente o que a PF pediu.
-            melhor_com_ano = None
-            melhor_sem_ano = None
-
+            melhor = None
             for doc in info.get("documentos") or []:
                 desc = (doc.get("tipo_desc") or "").lower()
                 # Só passaportes — carteira de habilitação, visto e afins não
                 # servem de referência para um passaporte novo.
+                #
+                # A exclusão de "seaman"/"seafarer" NÃO é zelo excessivo: o tipo
+                # do EdisonTD é "Seaman's Book/Passport/Certificate", contém a
+                # palavra "Passport", e passava neste filtro. Caderneta de
+                # marítimo entrava na contagem de passaportes do país e podia
+                # virar o modelo de referência do card (visto nos dados da
+                # Bélgica: "001 - Seaman's book has green cover").
+                if any(t in desc for t in ("seaman", "seafarer", "marítimo", "maritimo")):
+                    continue
                 if "passport" not in desc and "passaporte" not in desc:
                     continue
 
                 cand = _entrada(doc)
-                if cand["ano"] is not None:
-                    if melhor_com_ano is None or cand["ano"] > melhor_com_ano["ano"]:
-                        melhor_com_ano = cand
-                else:
-                    # Sem ano para desempatar, prefere o modelo com MAIS imagens
-                    # de referência — é o que rende mais material de comparação.
-                    if (
-                        melhor_sem_ano is None
-                        or len(cand["imagens_referencia"])
-                        > len(melhor_sem_ano["imagens_referencia"])
-                    ):
-                        melhor_sem_ano = cand
+                # Um único critério de recência para todos os casos (com ou sem
+                # ano), o mesmo usado pela passada 2 de `_scrape_edison` — se os
+                # dois divergirem, baixamos a evidência de um modelo e o card
+                # escolhe outro, que ficaria sem imagem nenhuma.
+                if melhor is None or _recencia(cand) > _recencia(melhor):
+                    melhor = cand
 
-            melhor = melhor_com_ano or melhor_sem_ano
             if melhor is None:
                 continue
 
@@ -825,6 +963,9 @@ def gaps_oracle() -> dict:
 
             gaps.append({
                 "cod": cod,
+                # Nome legível para o título e o texto do card; a sigla continua
+                # em `cod` e como label do Jira. Ver `_nome_pais`.
+                "pais_nome": _nome_pais(cod),
                 "tipo": tipo,
                 "subtipo": subtipo,
                 "ano": ano_final,
@@ -1048,6 +1189,7 @@ def _extrair_canais_do_mesmo_zip(
     work_dir: Path,
     tipo: Optional[str] = None,
     subtipo: Optional[str] = None,
+    artefato: Optional[str] = None,
 ) -> dict:
     """
     Extrai as camadas Wh/Uv/Ir das capturas brutas da OCI em
@@ -1088,6 +1230,30 @@ def _extrair_canais_do_mesmo_zip(
     zips = sorted(pasta_pais.rglob("*.zip"))
     if not zips:
         return vazio
+
+    # ARTEFATO EXATO tem precedência sobre qualquer heurística de nome.
+    #
+    # POR QUE (2026-08-06): `tipo`/`subtipo` vêm do vocabulário do BANCO (ex: P,
+    # 3), e o nome do artefato bruto usa outro vocabulário
+    # (`AGO_ICAO_Ak_Err_11_1782066867075.zip`). O prefixo `{cod}_{tipo}_{subtipo}_`
+    # portanto NUNCA casa — confirmado num teste real, que voltou
+    # `casou_tipo_subtipo: false` mesmo com tipo e subtipo informados. Sem
+    # casamento, a escolha cai em "qualquer captura do país", e num país com
+    # várias capturas isso anexa as camadas de OUTRO documento no card.
+    #
+    # O gap já sabe o nome exato do ZIP de origem (`artefato`), então usá-lo
+    # elimina a adivinhação. É o mesmo espírito do bug corrigido nesta função em
+    # 2026-07: nunca montar evidência a partir de documentos diferentes.
+    if artefato:
+        alvo = Path(artefato).name.upper()
+        exatos = [z for z in zips if z.name.upper() == alvo]
+        if exatos:
+            zips = exatos
+        else:
+            # Não encontrar o artefato informado é relevante: seguir com outro
+            # ZIP seria justamente o erro que queremos evitar. Devolve vazio para
+            # o endpoint responder 404 com a mensagem explicando.
+            return dict(vazio, artefato_nao_encontrado=artefato)
 
     # Ordena candidatos: os que casam país+tipo+subtipo primeiro.
     prefixo_exato = None
@@ -1473,27 +1639,102 @@ def _anexar_arquivo_jira(issue_key: str, filename: str, conteudo: bytes, content
 
 
 @app.post("/jira/anexar-zip/{issue_key}/{cod}")
-def anexar_zip_jira(issue_key: str, cod: str) -> dict:
+def anexar_zip_jira(
+    issue_key: str,
+    cod: str,
+    tipo: Optional[str] = None,
+    subtipo: Optional[str] = None,
+    artefato: Optional[str] = None,
+) -> dict:
     """
-    Anexa ao card recém-criado (`issue_key`) um ZIP com as imagens do
-    passaporte novo (`cod`) a ser treinado — reaproveita `_gerar_zip_marcas_pais`
-    (mesma lógica de `/marcas/zip/{cod}`).
+    Anexa ao card um ZIP com as TRÊS CAMADAS (Wh/Uv/Ir) do documento do card.
 
-    Chamado pelo n8n logo após `/jira/criar`, só no caminho de qualidade boa
-    (MODELO_NOVO/CONFIRMADO), para o dev já receber o material bruto junto
-    com o card em vez de precisar procurar os arquivos manualmente.
+    BUG CORRIGIDO (2026-08-04): antes isto chamava `_gerar_zip_marcas_pais`, que
+    monta o ZIP a partir de `MARCAS_UV_DIR` — a pasta de CURADORIA MANUAL. Mas
+    um card só existe porque o modelo é NOVO e, por definição, ainda NÃO foi
+    curado: não há arquivo nenhum com o prefixo do país lá. `_gerar_zip_marcas_pais`
+    levanta 404 quando não encontra nada, e o nó do n8n tem `continueOnFail: true`
+    — então o anexo falhava EM SILÊNCIO. Resultado observado em produção: a
+    maioria dos cards saía sem o ZIP, que é CRITÉRIO DE ACEITE, e ninguém era
+    avisado. Só funcionava por acidente, nos países que já tinham algum arquivo
+    curado de outro modelo.
+    Pior: mesmo quando funcionava, entregava só a camada UV — as pastas Wz e Ir
+    da curadoria estão marcadas no código como "se existirem no futuro".
+
+    Agora a fonte é o ARTEFATO BRUTO do bucket OCI correspondente a este
+    documento, via `_extrair_canais_do_mesmo_zip`, que garante que as três
+    camadas vêm do MESMO ZIP — nunca Wh de um passaporte e Uv de outro (bug
+    documentado nessa função).
+
+    `artefato` é o parâmetro que REALMENTE garante o documento certo: é o nome do
+    ZIP bruto de origem, que o gap já conhece. Prefira sempre passá-lo.
+
+    `tipo`/`subtipo` existem por compatibilidade, mas na prática não casam nada:
+    eles vêm do vocabulário do BANCO (P, 3) e o artefato usa outro
+    (`AGO_ICAO_Ak_Err_11_...`). Um teste real com os dois informados voltou
+    `casou_tipo_subtipo: false` — sem o `artefato`, a escolha cai em "qualquer
+    captura do país" e pode anexar as camadas de OUTRO documento.
     """
-    conteudo = _gerar_zip_marcas_pais(cod)
-    filename = f"{cod.upper()}_marcas.zip"
+    import tempfile  # noqa: PLC0415
+
+    cod_upper = cod.upper()
+    with tempfile.TemporaryDirectory(prefix=f"zipcard_{cod_upper}_") as tmp:
+        canais = _extrair_canais_do_mesmo_zip(
+            cod_upper, Path(tmp), tipo=tipo, subtipo=subtipo, artefato=artefato
+        )
+        presentes = {c: canais.get(c) for c in ("Wh", "Uv", "Ir") if canais.get(c)}
+
+        if not presentes:
+            # 404 explícito em vez de silêncio: sem camadas não há o que anexar,
+            # e isso precisa aparecer no retorno para quem depurar o card.
+            if canais.get("artefato_nao_encontrado"):
+                raise HTTPException(
+                    404,
+                    f"Artefato '{artefato}' não encontrado em "
+                    f"{DOWNLOADS_DIR / cod_upper}. As camadas NÃO foram anexadas "
+                    "de propósito: pegar outro ZIP do país significaria anexar as "
+                    "camadas de um documento diferente do que está no card.",
+                )
+            raise HTTPException(
+                404,
+                f"Nenhuma camada Wh/Uv/Ir encontrada para {cod_upper} "
+                f"(tipo={tipo}, subtipo={subtipo}, artefato={artefato}) nos ZIPs "
+                f"de {DOWNLOADS_DIR / cod_upper}.",
+            )
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for canal, caminho in presentes.items():
+                zf.write(caminho, arcname=f"{canal}/{Path(caminho).name}")
+        buf.seek(0)
+        conteudo = buf.read()
+
+    filename = f"{cod_upper}_camadas.zip"
     _anexar_arquivo_jira(issue_key, filename, conteudo, "application/zip")
-    return {"issue_key": issue_key, "cod": cod.upper(), "anexado": True, "filename": filename}
+    faltando = [c for c in ("Wh", "Uv", "Ir") if c not in presentes]
+    return {
+        "issue_key": issue_key,
+        "cod": cod_upper,
+        "anexado": True,
+        "filename": filename,
+        "camadas": sorted(presentes),
+        # Explícito para o n8n/depuração: ZIP parcial ainda é anexado (melhor que
+        # nada), mas quem lê o retorno precisa saber que não vieram as três.
+        "camadas_faltando": faltando,
+        "completo": not faltando,
+        "zip_origem": canais.get("zip"),
+        "casou_tipo_subtipo": canais.get("casou_tipo_subtipo"),
+    }
 
 
 @app.post("/jira/anexar-evidencia/{issue_key}/{cod}")
 def anexar_evidencia_jira(issue_key: str, cod: str) -> dict:
     """
-    Anexa ao card as EVIDÊNCIAS da fonte externa: o print da página do modelo
-    no EdisonTD/PRADO e um resumo em texto com a URL verificável.
+    Anexa ao card as EVIDÊNCIAS da fonte externa: o print da página do modelo no
+    EdisonTD/PRADO e as imagens de referência (reação UV + marcas de segurança).
+
+    O resumo de procedência NÃO é mais anexado como .txt — vai na descrição do
+    card, montada no n8n. Ver o comentário antes do `return`.
 
     POR QUE EXISTE
     --------------
@@ -1690,15 +1931,23 @@ def anexar_evidencia_jira(issue_key: str, cod: str) -> dict:
         "A automação NÃO conclui autenticidade. Ela reúne a prova e deixa\n"
         "eventuais contradições visíveis; a conclusão é do analista.\n"
     )
-    nome_resumo = f"{cod_upper}_evidencia_procedencia.txt"
-    _anexar_arquivo_jira(
-        issue_key, nome_resumo, resumo.encode("utf-8"), "text/plain; charset=utf-8"
-    )
-    anexados.append(nome_resumo)
-
+    # O RESUMO NÃO É MAIS ANEXADO COMO .txt.
+    #
+    # Feedback de uso (2026-08-04): o anexo `{COD}_evidencia_procedencia.txt`
+    # era "um arquivo esquisito que não tem como usar" — para ler qualquer coisa
+    # dele o analista tinha que baixar um .txt e abrir fora do Jira, enquanto a
+    # descrição do card está ali na tela. O conteúdo passou para a descrição,
+    # montada no nó `Prepara Dados Jira` do n8n, que é quem já monta o bloco
+    # `== EVIDÊNCIA / RASTREABILIDADE ==` a partir dos mesmos campos do gap.
+    #
+    # O texto continua sendo montado aqui e devolvido em `resumo_procedencia`
+    # para não perder a informação que só a API conhece (quais imagens de fato
+    # foram anexadas, e a distinção entre "a fonte não publica o ano" e "não há
+    # fonte"). Quem quiser pode voltar a anexá-lo sem refazer nada.
     return {
         "issue_key": issue_key,
         "cod": cod_upper,
+        "resumo_procedencia": resumo,
         # Derivado do que REALMENTE foi anexado. Fixar `True` aqui reportaria
         # sucesso mesmo com todos os anexos recusados pelo Jira.
         "anexado": bool(anexados),

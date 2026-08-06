@@ -91,19 +91,20 @@ from pipeline.config import (  # noqa: E402
     PATH_EDISON_CACHE,
     REPORTS_DIR,
 )
-from pipeline.tasks.consulta_edisontd import _scrape_edison  # noqa: E402
+from pipeline.tasks.consulta_edisontd import (  # noqa: E402
+    _chave_recencia,
+    _e_passaporte_desc,
+    _scrape_edison,
+)
 
 RELATORIO = REPORTS_DIR / "edison_paises.json"
 
 # Mesmo filtro de `enriquecer_paises_edisontd`: o CACHE guarda todos os
-# documentos, o RELATÓRIO guarda só passaportes. Replicar exatamente é o que
-# mantém o arquivo consistente com o que o pipeline produz.
-_TERMOS_PASSAPORTE = ("passport", "pasaporte", "passaporte")
-
-
+# documentos, o RELATÓRIO guarda só passaportes. Reusa a função do módulo em vez
+# de reimplementar — é ela que exclui "Seaman's Book/Passport/Certificate", que
+# contém a palavra "Passport" mas é caderneta de marítimo.
 def _e_passaporte(doc: dict) -> bool:
-    desc = (doc.get("tipo_desc") or "").lower()
-    return any(t in desc for t in _TERMOS_PASSAPORTE)
+    return _e_passaporte_desc(doc.get("tipo_desc"))
 
 
 def _ler_json(path: Path) -> dict:
@@ -276,6 +277,10 @@ def main(argv: list) -> int:
 
     print("\n" + "-" * 74)
     ok, vazios, falhas = 0, 0, 0
+    # Só o que ESTE run produziu. Na gravação final, relemos o disco e aplicamos
+    # apenas estas chaves — ver o comentário em "gravação segura" mais abaixo.
+    cache_novos: dict = {}
+    rel_novos: dict = {}
 
     for i, alpha3 in enumerate(alvos, 1):
         print(f"[{i}/{len(alvos)}] {alpha3} ... ", end="", flush=True)
@@ -307,45 +312,82 @@ def main(argv: list) -> int:
             continue
 
         # Cache: TODOS os documentos (igual a `consultar_pais_edisontd`).
-        cache[alpha3] = {
+        entrada_cache = {
             "alpha3": alpha3,
             "documentos": documentos,
             "total": len(documentos),
             "atualizado_em": datetime.now(timezone.utc).isoformat(),
             "fonte": "edisontd",
         }
+        cache[alpha3] = entrada_cache
+        cache_novos[alpha3] = entrada_cache
 
         # Relatório: só passaportes (igual a `enriquecer_paises_edisontd`).
         passaportes = [d for d in documentos if _e_passaporte(d)]
-        relatorio[alpha3] = {
+        entrada_rel = {
             "alpha3": alpha3,
             "documentos": passaportes,
             "total": len(passaportes),
             "atualizado_em": datetime.now(timezone.utc).isoformat(),
             "fonte": "edisontd",
         }
+        relatorio[alpha3] = entrada_rel
+        rel_novos[alpha3] = entrada_rel
 
-        anos = [d["ano_inicio"] for d in passaportes if isinstance(d.get("ano_inicio"), int)]
+        # Reusa `_chave_recencia` do scraper em vez de reimplementar. Já erramos
+        # duas vezes por duplicar esse critério: primeiro o log calculava
+        # `max(ano)` por conta e reportaria "1973" para a Bulgária mesmo com a
+        # seleção corrigida; depois a ordenação por sequência pura fez a Bélgica
+        # regredir. Uma única definição, importada, elimina a classe do erro.
+        ref = max(passaportes, key=_chave_recencia, default=None) if passaportes else None
         n_imgs = sum(len(d.get("imagens_referencia") or {}) for d in passaportes)
+        seq_txt = (ref or {}).get("modelo_seq")
+        ano_txt = (ref or {}).get("ano_inicio")
+        tipo_ref = (ref or {}).get("tipo_desc") or ""
+        nacional = "nac" if "national passport" in tipo_ref.lower() else "outro"
+        # Mostra o ID do registro porque é ele que ORDENA (ver `_chave_recencia`);
+        # seq e ano ficam como informação, já que nenhum dos dois é cronológico.
+        id_txt = (ref or {}).get("model_id")
         print(
             f"{len(documentos)} doc(s), {len(passaportes)} passaporte(s), "
-            f"ano ref={max(anos) if anos else '—'}, {n_imgs} imagem(ns)"
+            f"ref={nacional} id {id_txt if id_txt is not None else '—'}"
+            f"/seq {seq_txt if seq_txt is not None else '—'}"
+            f"/ano {ano_txt if ano_txt is not None else '—'}, "
+            f"{n_imgs} imagem(ns)"
         )
         ok += 1
 
         if i < len(alvos) and args.atraso > 0:
             time.sleep(args.atraso)
 
-    # Grava uma única vez no fim: se o lote for interrompido no meio, os
-    # backups acima preservam o estado anterior íntegro.
-    PATH_EDISON_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    PATH_EDISON_CACHE.write_text(
-        json.dumps(cache, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
-    )
-    RELATORIO.parent.mkdir(parents=True, exist_ok=True)
-    RELATORIO.write_text(
-        json.dumps(relatorio, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
-    )
+    # ── Gravação segura contra escrita concorrente ────────────────────────────
+    #
+    # POR QUE RELER O DISCO AGORA (2026-07-31): o pipeline também escreve nestes
+    # dois arquivos (`consultar_pais_edisontd` grava o cache por país;
+    # `gerar_relatorio_edisontd` grava o relatório). Se o pipeline rodar em
+    # paralelo com este script — o que ACONTECEU —, gravar aqui o snapshot que
+    # carregamos no início APAGARIA todo país que o pipeline escreveu enquanto
+    # raspávamos. São minutos de janela.
+    #
+    # A correção é gravar por chave, não por snapshot: relê o que está no disco
+    # agora e aplica somente os países que ESTE run produziu. Não é atômico (não
+    # há lock), mas elimina a perda de dados no caso realista — dois processos
+    # mexendo em países diferentes.
+    def _gravar_mesclando(path: Path, novos: dict) -> int:
+        atual = _ler_json(path)
+        externos = len([k for k in atual if k not in novos])
+        atual.update(novos)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(atual, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        return externos
+
+    _gravar_mesclando(PATH_EDISON_CACHE, cache_novos)
+    _gravar_mesclando(RELATORIO, rel_novos)
+    cache = _ler_json(PATH_EDISON_CACHE)
+    relatorio = _ler_json(RELATORIO)
 
     print("-" * 74)
     print(f"Com documentos: {ok}   Sem catálogo: {vazios}   Falhas: {falhas}")

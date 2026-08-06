@@ -68,11 +68,153 @@ EDISON_LOGIN = f"{EDISON_BASE}/account/login/"
 # detalhe + print + downloads por documento que será descartado depois.
 _TERMOS_PASSAPORTE = ("passport", "pasaporte", "passaporte")
 
+# Tipos que CONTÊM a palavra "passport" mas NÃO são passaporte.
+#
+# BUG ENCONTRADO EM PRODUÇÃO (2026-08-04): o EdisonTD tem o tipo
+# "Seaman's Book/Passport/Certificate" — caderneta de marítimo. O filtro
+# `"passport" in desc` aceitava isso como passaporte, então cadernetas entravam
+# na contagem de passaportes do país e podiam ser escolhidas como modelo de
+# referência do card. Foi visto nos dados da Bélgica:
+#     001 - Seaman's book has green cover → Seaman's Book/Passport/Certificate
+_TERMOS_NAO_PASSAPORTE = ("seaman", "seafarer", "marítimo", "maritimo")
+
+# O passaporte comum é a referência certa para o card: os documentos que vêm do
+# bucket são documentos de viagem de cidadão, não diplomáticos nem de serviço.
+_RE_PASSAPORTE_NACIONAL = re.compile(r"national\s+passport", re.IGNORECASE)
+
+
+def _e_passaporte_desc(desc: Optional[str]) -> bool:
+    """True se a descrição de tipo do EdisonTD é de passaporte de verdade."""
+    d = (desc or "").lower()
+    if any(t in d for t in _TERMOS_NAO_PASSAPORTE):
+        return False
+    return any(t in d for t in _TERMOS_PASSAPORTE)
+
+
+def _chave_recencia(doc: dict) -> tuple:
+    """
+    Ordena modelos do mais recente para o mais antigo (usar com reverse=True).
+
+    TRÊS CRITÉRIOS FORAM TENTADOS E DOIS FORAM REFUTADOS POR DADOS REAIS
+    -------------------------------------------------------------------
+    Passaportes NACIONAIS da Bulgária, coletados ao vivo em 2026-08-04
+    (/country-browser/ → Bulgaria → /document-details/*):
+
+        seq  id     modelo                                              ano
+        010  6414   e-Passport, maroon cover, defracting foil laminate  —
+        011  10322  Second portrait on page 3                          —
+        104  2894   Model 1973. Passport contains 48 pages             1973
+        107  4658   Two photographs on the biopage                      —
+
+    1. POR ANO — refutado. Só os modelos antigos publicam ano, então `max(ano)`
+       elegia o "Model 1973" como o mais recente da Bulgária. O card afirmava
+       1973 com confiança e anexava as imagens de reação UV desse modelo
+       obsoleto como referência oficial.
+
+    2. POR SEQUÊNCIA — refutado. A numeração NÃO é cronológica: o `104` é
+       literalmente "Model 1973", logo a família `1xx` é antiga, enquanto `011`
+       ("segundo retrato na página 3", recurso moderno) é o atual. Numericamente
+       `107 > 11`, ou seja, o inverso da realidade. Também não dá para dizer que
+       "0xx é moderno e 1xx é legado" em geral: na Bélgica os ÚNICOS passaportes
+       nacionais são `111` e `114`, e a Bélgica obviamente não usa passaporte dos
+       anos 70.
+
+    3. POR ID DO REGISTRO — o que sobrou, e o único que bate com os dados. A
+       ordem dos IDs (2894 → 4658 → 6414 → 10322) reproduz exatamente a ordem
+       cronológica real dos quatro modelos búlgaros. Confere com outros países:
+       Angola `/document-details/10269` é "Model 2025"; Luxemburgo é 10323.
+
+    LIMITAÇÃO CONHECIDA, e é honesta declarar: o ID reflete quando o registro
+    foi CADASTRADO na base, não quando o passaporte foi emitido. Se o EdisonTD
+    catalogar hoje um modelo antigo, ele recebe ID alto e seria eleito como o
+    mais recente. É o melhor sinal disponível, não um sinal perfeito — e é por
+    isso que o card mostra a descrição do modelo e trata o ano como REFERÊNCIA a
+    confirmar, em vez de afirmar autenticidade.
+
+    A sequência e o ano continuam sendo coletados e exibidos no card; só não
+    servem para ordenar.
+    """
+    return (
+        bool(_RE_PASSAPORTE_NACIONAL.search(doc.get("tipo_desc") or "")),
+        doc.get("model_id") or 0,
+    )
+
 
 # ─── MAPEAMENTO alpha3 → nome em inglês (fallback sem pycountry) ─────────────
 
+# Nomes que o EdisonTD usa e que NÃO batem com o pycountry.
+#
+# Levantado com dados, não com palpite: `scripts/diagnosticar_paises_edisontd.py`
+# testou os 62 países de PAISES_PRADO contra as 229 <option> do site em
+# 2026-08-04 e apontou exatamente 3 divergências. Rode-o de novo se um país
+# voltar com 0 documentos sem motivo aparente.
+#
+# O sintoma é traiçoeiro: sem casar o nome, o país volta com lista VAZIA e sem
+# nenhum erro. Antes das correções deste dia, isso era gravado no cache como
+# "país sem catálogo" e o país nunca mais era consultado.
+#
+# CUIDADO com CZE: o site tem TAMBÉM "Czechoslovakia (Former)". O casamento
+# parcial de `_find_country_doc_url` pegaria o país errado se o apelido fosse só
+# "Czech" — por isso o valor é o nome completo, que resolve no casamento exato.
+_ALIAS_NOME_EDISON: Dict[str, str] = {
+    "BIH": "Bosnia-Herzegovina",   # pycountry: "Bosnia and Herzegovina"
+    "CZE": "Czech Republic",       # pycountry: "Czechia" (nome oficial atual)
+    "RKS": "Kosovo",               # Kosovo não tem código ISO; pycountry não resolve
+    # ── Encontrados na varredura dos 249 países (2026-08-05) ──────────────────
+    # O CPV é o que motivou a varredura: caiu em produção, card criado sem
+    # nenhuma evidência, e não estava em PAISES_PRADO — então a rodada anterior
+    # do diagnóstico, limitada àqueles 62, nunca o testou.
+    "CPV": "Cape Verde",           # pycountry: "Cabo Verde" (nome oficial atual)
+    "VNM": "Vietnam",              # pycountry: "Viet Nam"
+    "TLS": "Timor Leste",          # pycountry: "Timor-Leste" (com hífen)
+    "VEN": "Venezuela (Republica Bolivariana de)",
+    # Os dois abaixo são ERRO DE DIGITAÇÃO do próprio site, não variação de
+    # nomenclatura. Mantidos exatamente como ele escreve, porque é com o texto
+    # dele que o casamento acontece.
+    "SAU": "Saudia Arabia",        # o site escreve "Saudia", não "Saudi"
+    "SLB": "Solomons Islands",     # o site escreve "Solomons", não "Solomon"
+    "KAZ": "Kazakstan",            # o site escreve "Kazakstan", sem o "h"
+    # Nomes antigos, que o site manteve.
+    "CIV": "Ivory Coast",          # pycountry: "Côte d'Ivoire"
+    "SWZ": "Swaziland",            # pycountry: "Eswatini" (nome desde 2018)
+    # ── COLISÕES DE SUBSTRING — o caso mais perigoso deste mapa ───────────────
+    #
+    # O casamento parcial de `_find_country_doc_url` compara nos dois sentidos
+    # (`nome in opção` OU `opção in nome`). Isso faz um país casar com OUTRO
+    # quando o nome de um é pedaço do nome do outro. Não é hipótese: apareceu nos
+    # dados. Nos logs da migração, KOR e PRK saíram com números IDÊNTICOS —
+    # 30 documentos, 19 passaportes, mesmo `id 10227` — porque "Korea" é
+    # substring de "Korea, Democratic People's Republic of". A Coreia do Norte
+    # estava recebendo a referência da Coreia do Sul.
+    #
+    # Num card que vai para a Polícia Federal, isso é a imagem de reação UV do
+    # país errado apresentada como referência oficial.
+    "PRK": "North Korea",          # pycountry: "Korea, Democratic People's Republic of"
+    "KOR": "Korea",                # explícito para não depender da ordem das <option>
+    "COD": "Congo, Democratic Republic",  # não confundir com "Congo" (COG)
+    "COG": "Congo",
+    "ASM": "Samoa (American)",
+    "WSM": "Samoa (Former West-Samoa)",   # Samoa independente era "Western Samoa"
+    # "China" é substring de três opções — o país, Hong Kong e Macao. Sem este
+    # apelido a China não resolve NADA (a etapa parcial recusa ambiguidade), e
+    # ela é país de volume alto no bucket. HKG e MAC não precisam de apelido:
+    # "Hong Kong" e "Macao" aparecem em uma opção cada.
+    "CHN": "China (People's Republic of)",
+}
+
+# BES ("Bonaire, Sint Eustatius and Saba") fica DELIBERADAMENTE fora do mapa: o
+# EdisonTD trata "Bonaire" e "Saba" como países separados, então não existe uma
+# resposta única e correta para o código ISO combinado. Melhor falhar e aparecer
+# no log do que escolher metade do território em silêncio.
+
+
 def _alpha3_to_name(alpha3: str) -> Optional[str]:
     """Tenta converter alpha3 ISO 3166-1 para nome em inglês do país."""
+    # Alias primeiro: é uma correção deliberada sobre o pycountry, então precisa
+    # ter precedência sobre ele — não ser um fallback para quando ele falha.
+    alias = _ALIAS_NOME_EDISON.get(alpha3.upper())
+    if alias:
+        return alias
     try:
         import pycountry
         country = pycountry.countries.get(alpha_3=alpha3)
@@ -131,6 +273,18 @@ def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
     for opt in options:
         valor = (opt.get_attribute("value") or "").strip()
         texto = (opt.inner_text() or "").strip()
+        # SÓ opções que apontam para país. A página tem DOIS <select> — o de
+        # países e o de IDIOMAS ("fr - French", "nl - Dutch", ...) — e
+        # `select option` varre os dois.
+        #
+        # Sem este filtro, o casamento parcial da etapa 2 pode eleger uma opção
+        # de idioma: "French Southern Territories" e "French Guiana" casam com
+        # "fr - French". O `value` do idioma não é uma URL de
+        # document-type-browser, então o resultado seria uma navegação para lugar
+        # nenhum — e o país sairia sem evidência, sem erro nenhum no log.
+        # (Descoberto em 2026-08-05, ao varrer os 249 países.)
+        if "/document-type-browser/" not in valor:
+            continue
         if valor and texto and texto.lower() not in ("--select--", "select"):
             candidatos.append((texto, valor))
 
@@ -149,12 +303,40 @@ def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
                 _log.debug("[EDISON] %s — país encontrado (match exato '%s'): %s", alpha3, texto, full)
                 return full
 
-        # 2) match parcial (nomes oficiais divergem entre pycountry e o site)
-        for texto, valor in candidatos:
-            if name_up in texto.upper() or texto.upper() in name_up:
-                full = f"{EDISON_BASE}{valor}" if valor.startswith("/") else valor
-                _log.debug("[EDISON] %s — país encontrado (match parcial '%s'): %s", alpha3, texto, full)
-                return full
+        # 2) match parcial — só se for INEQUÍVOCO.
+        #
+        # Antes esta etapa retornava no PRIMEIRO parcial que encontrasse, e isso
+        # elegia o país errado quando o nome de um é pedaço do nome de outro.
+        # Aconteceu de verdade: "Korea" é substring de "Korea, Democratic
+        # People's Republic of", então a Coreia do Norte recebia a página da
+        # Coreia do Sul — os dois países saíram com dados idênticos na migração.
+        #
+        # Agora, com mais de um candidato, a função FALHA em vez de escolher.
+        # Falhar é melhor: o país volta sem documentos, não é cacheado (ver
+        # `consultar_pais_edisontd`) e o log diz exatamente quais eram os
+        # candidatos, para virar um apelido em `_ALIAS_NOME_EDISON`. Escolher
+        # errado em silêncio coloca a referência de outro país no card.
+        parciais = [
+            (texto, valor)
+            for texto, valor in candidatos
+            if name_up in texto.upper() or texto.upper() in name_up
+        ]
+        if len(parciais) == 1:
+            texto, valor = parciais[0]
+            full = f"{EDISON_BASE}{valor}" if valor.startswith("/") else valor
+            _log.debug(
+                "[EDISON] %s — país encontrado (match parcial '%s'): %s",
+                alpha3, texto, full,
+            )
+            return full
+        if len(parciais) > 1:
+            _log.warning(
+                "[EDISON] %s — nome '%s' casa parcialmente com %d países: %s. "
+                "AMBÍGUO, então nada foi escolhido. Adicione o país correto em "
+                "_ALIAS_NOME_EDISON (consulta_edisontd.py).",
+                alpha3, name, len(parciais), [t for t, _ in parciais],
+            )
+            return None
 
     _log.debug(
         "[EDISON] %s — não encontrado no <select> (nome tentado: '%s'). Exemplos: %s",
@@ -164,6 +346,29 @@ def _find_country_doc_url(page, alpha3: str) -> Optional[str]:
 
 
 _RE_ANO = re.compile(r"\b(19|20)\d{2}\b")
+
+# Sequência do modelo dentro do país: o campo "Model" do EdisonTD tem o formato
+# "NNN - descrição" (ex.: "011 - Second portrait on page 3").
+#
+# POR QUE ISTO IMPORTA MAIS QUE O ANO (descoberto 2026-07-31, investigando a
+# Bulgária): a numeração é por PAÍS, monotônica, e está SEMPRE presente. O ano,
+# não — só alguns modelos o publicam. Amostra real da Bulgária:
+#
+#     011 - Second portrait on page 3   ← o mais novo, SEM ano
+#     007 - Model 2022                  ← tem ano
+#     004 - Biopage on page 2           ← sem ano
+#     001 - Passport has dark red cover ← o mais antigo, sem ano
+#
+# Escolher o modelo de referência por `max(ano)` fazia o card afirmar que o
+# passaporte búlgaro mais recente era de **1973** — um modelo antigo cuja
+# descrição continha um ano, enquanto os recentes não têm nenhum. Além do ano
+# errado, as imagens de referência baixadas eram desse modelo obsoleto: o card
+# mostraria a reação UV de um passaporte de 1973 como referência da Bulgária.
+#
+# A sequência também concorda com o ID de registro do site (o modelo 011 da
+# Bulgária é o /document-details/10322, o ID mais alto do país), o que dá dois
+# sinais independentes apontando para o mesmo modelo.
+_RE_MODELO_SEQ = re.compile(r"^\s*(\d+)\s*-")
 
 # ─── IMAGENS DE REFERÊNCIA (reação UV e marcas de segurança) ─────────────────
 #
@@ -439,9 +644,21 @@ def _extrair_detalhe_modelo(
             page, url_detalhe, alpha3, model_id
         )
 
+    # Sequência do modelo no país ("011 - ..." → 11). É o critério de recência
+    # confiável; ver o comentário longo em `_RE_MODELO_SEQ`.
+    m_seq = _RE_MODELO_SEQ.match(modelo)
+    seq = int(m_seq.group(1)) if m_seq else None
+    if seq is None:
+        _log.debug(
+            "[EDISON] %s — 'Model' fora do padrão 'NNN - ...' (%r) em %s; "
+            "recência deste modelo terá de cair no ano.",
+            alpha3, modelo, url_detalhe,
+        )
+
     return {
         "modelo": modelo,
         "ano": ano,
+        "seq": seq,
         "url_fonte": url_detalhe,
         "print": caminho_print,
         "imagens_referencia": imagens_referencia,
@@ -466,21 +683,37 @@ def _aceitar_disclaimer(page, alpha3: str) -> bool:
         "OK", "Ok", "Accept", "I agree", "I Agree", "Agree",
         "Akkoord", "Doorgaan", "Continue", "Confirm",
     ]
+    def _esperar_apos_clique() -> None:
+        """
+        Espera o carregamento DEPOIS do clique, em bloco próprio.
+
+        Antes o `wait_for_load_state` ficava dentro do mesmo `try` do clique, com
+        `except Exception: continue`. Consequência: quando o clique FUNCIONAVA mas
+        a espera estourava — e ela estourava, porque era `networkidle` e o site
+        tem cookies analíticos —, o sucesso era descartado e o laço seguia
+        tentando os outros rótulos numa página que já havia navegado. Aqui a
+        falha da espera é inofensiva: o clique já aconteceu.
+        """
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=10_000)
+        except Exception:
+            pass
+
     for texto in textos_botao:
         try:
             botao = page.get_by_role("button", name=texto, exact=False)
             if botao.count() > 0:
                 botao.first.click(timeout=3_000)
-                page.wait_for_load_state("networkidle", timeout=10_000)
+                _esperar_apos_clique()
                 _log.debug("[EDISON] %s — disclaimer dispensado (botão '%s').", alpha3, texto)
                 return True
         except Exception:
-            continue
+            pass
         try:
             link = page.get_by_role("link", name=texto, exact=False)
             if link.count() > 0:
                 link.first.click(timeout=3_000)
-                page.wait_for_load_state("networkidle", timeout=10_000)
+                _esperar_apos_clique()
                 _log.debug("[EDISON] %s — disclaimer dispensado (link '%s').", alpha3, texto)
                 return True
         except Exception:
@@ -576,9 +809,35 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
             page = ctx.new_page()
 
         # ── Passo 1: Navega para country-browser ─────────────────────────
-        try:
-            page.goto(EDISON_COUNTRY_URL, wait_until="networkidle", timeout=20_000)
-        except PWTimeout:
+        #
+        # `wait_until="domcontentloaded"` e NÃO "networkidle" (2026-08-04).
+        #
+        # O `networkidle` espera 500 ms sem NENHUM tráfego de rede. O EdisonTD
+        # carrega cookies analíticos (o próprio disclaimer os menciona), então um
+        # beacon atrasado mantém a conexão "ativa" e o timeout de 20 s estoura com
+        # a página já perfeitamente utilizável. Foi o que derrubou 4 de 11 países
+        # numa execução e 2 de 5 na seguinte, sempre com "Timeout ao acessar
+        # country-browser" — e de forma intermitente, o que é a assinatura desse
+        # problema, não de site fora do ar.
+        #
+        # Duas tentativas porque a falha é intermitente e o custo de repetir uma
+        # navegação é irrisório perto de perder o país inteiro do lote.
+        erro_nav = None
+        for tentativa in (1, 2):
+            try:
+                page.goto(
+                    EDISON_COUNTRY_URL, wait_until="domcontentloaded", timeout=30_000
+                )
+                erro_nav = None
+                break
+            except PWTimeout as exc:
+                erro_nav = exc
+                _log.warning(
+                    "[EDISON] %s — timeout no country-browser (tentativa %d/2).",
+                    alpha3, tentativa,
+                )
+                time.sleep(3)
+        if erro_nav is not None:
             _log.warning("[EDISON] Timeout ao acessar country-browser.")
             return None
 
@@ -594,12 +853,74 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
                 return None
             # Volta para country-browser após login
             try:
-                page.goto(EDISON_COUNTRY_URL, wait_until="networkidle", timeout=20_000)
+                page.goto(
+                    EDISON_COUNTRY_URL, wait_until="domcontentloaded", timeout=30_000
+                )
             except PWTimeout:
                 _log.warning("[EDISON] Timeout ao acessar country-browser após login.")
                 return None
 
         # ── Passo 3: Encontra o link do país ─────────────────────────────
+        #
+        # ACEITAR O DISCLAIMER TIRA A PÁGINA DO country-browser (2026-08-04).
+        #
+        # Confirmado navegando à mão: clicar no "OK" do aviso leva para
+        # /about — NÃO recarrega o country-browser. Como o Passo 2 acabou de
+        # aceitar o disclaimer, o `<select>` de países pode simplesmente não
+        # existir na página atual, e `_find_country_doc_url` então loga "país não
+        # encontrado" e devolve lista vazia. O país sai com 0 documentos e o card
+        # sem evidência nenhuma — sem erro em log, parecendo "país sem catálogo".
+        #
+        # Era o que acontecia com BIH e CZE (e explica a intermitência: depende
+        # de o disclaimer aparecer ou não naquela sessão). A correção é garantir
+        # que estamos de volta no country-browser antes de ler o <select>.
+        def _garantir_select() -> bool:
+            # `state="attached"` é OBRIGATÓRIO aqui, não é detalhe de estilo.
+            #
+            # O padrão de `wait_for_selector` é `state="visible"`, e um <option>
+            # dentro de um <select> NUNCA é visível para o Playwright — não tem
+            # caixa própria. Com o padrão, esta espera não falha "às vezes": ela
+            # falha SEMPRE.
+            #
+            # Foi exatamente o que aconteceu (2026-08-04): a espera entrou
+            # tolerante (try/except com log de debug) e ninguém notou, porque
+            # `_find_country_doc_url` logo abaixo lê as options via
+            # query_selector_all, que não exige visibilidade. Quando a espera
+            # virou falha dura, TODOS os países passaram a abortar com "<select>
+            # não apareceu" — enquanto o dump da página mostrava
+            # `<select>: 2, <option>: 230`, ou seja, a página estava perfeita.
+            try:
+                page.wait_for_selector("select option", state="attached", timeout=10_000)
+                return True
+            except Exception:
+                return False
+
+        if not _garantir_select():
+            _log.debug(
+                "[EDISON] %s — sem <select> após o disclaimer (provável redirect "
+                "para /about); voltando ao country-browser.",
+                alpha3,
+            )
+            try:
+                page.goto(
+                    EDISON_COUNTRY_URL, wait_until="domcontentloaded", timeout=30_000
+                )
+            except PWTimeout:
+                _log.warning(
+                    "[EDISON] %s — timeout ao voltar ao country-browser.", alpha3
+                )
+                return None
+            if not _garantir_select():
+                _log.warning(
+                    "[EDISON] %s — <select> de países não apareceu nem após "
+                    "recarregar. Tratando como consulta inconclusiva.",
+                    alpha3,
+                )
+                # None (e não []) de propósito: `consultar_pais_edisontd` só
+                # cacheia lista vazia, e cachear isto marcaria o país como "sem
+                # catálogo" para sempre por causa de uma falha de navegação.
+                return None
+
         doc_url = _find_country_doc_url(page, alpha3)
         if not doc_url:
             _log.info("[EDISON] %s — país não encontrado no country-browser.", alpha3)
@@ -607,7 +928,9 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
 
         # ── Passo 4: Navega para a página de documentos do país ───────────
         try:
-            resp = page.goto(doc_url, wait_until="networkidle", timeout=20_000)
+            # Mesmo motivo do Passo 1: networkidle estourava por beacon de
+            # analytics, não por página indisponível.
+            resp = page.goto(doc_url, wait_until="domcontentloaded", timeout=30_000)
         except PWTimeout:
             _log.warning("[EDISON] Timeout ao carregar documentos de '%s' (%s).", alpha3, doc_url)
             return None
@@ -667,6 +990,10 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
 
             documentos.append({
                 "codigo":     f"{alpha3}-{model_id}",
+                # ID do registro no site. Sinal INDEPENDENTE de recência
+                # ("cadastrado depois"), usado como desempate em
+                # `_chave_recencia` quando a sequência empata.
+                "model_id":   int(model_id) if str(model_id).isdigit() else None,
                 "tipo_desc":  f"{heading} — {texto}".strip(" —"),
                 "modelo":     None,   # preenchido no Passo 6 (página de detalhe)
                 "ano_inicio": None,
@@ -710,10 +1037,7 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
         # O critério é o MESMO de `enriquecer_paises_edisontd` (mantidos em
         # sincronia de propósito): se aquele filtro mudar, este precisa mudar
         # junto, senão volta a pagar por documento que será descartado.
-        alvos_detalhe = [
-            d for d in documentos
-            if any(t in (d.get("tipo_desc") or "").lower() for t in _TERMOS_PASSAPORTE)
-        ]
+        alvos_detalhe = [d for d in documentos if _e_passaporte_desc(d.get("tipo_desc"))]
         truncado = False
         if EDISON_MAX_MODELOS_DETALHE > 0 and len(alvos_detalhe) > EDISON_MAX_MODELOS_DETALHE:
             _log.warning(
@@ -748,6 +1072,9 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
                     continue
                 doc["modelo"] = info.get("modelo")
                 doc["ano_inicio"] = info.get("ano")
+                # Sequência do modelo no país — critério de recência (ver
+                # `_RE_MODELO_SEQ`). O ano é complementar, não o eixo principal.
+                doc["modelo_seq"] = info.get("seq")
                 doc["url_fonte"] = info.get("url_fonte")
                 doc["verificado_em"] = info.get("capturado_em")
                 doc["imagens_referencia"] = {}
@@ -768,20 +1095,18 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
 
             # ── PASSADA 2: evidência só dos modelos que virarão referência ────
             #
-            # Só o passaporte de ano mais alto é usado como referência no card
-            # (ver `_anos_sugeridos_por_pais`), então baixar print e imagens dos
-            # outros é trabalho que nunca chega a card nenhum. Ordena por ano
-            # decrescente (sem ano vai para o fim, mas continua elegível — há
-            # países cujos modelos não publicam ano, como ALB e ARM).
+            # Só o passaporte MAIS RECENTE é usado como referência no card (ver
+            # `_anos_sugeridos_por_pais`), então baixar print e imagens dos
+            # outros é trabalho que nunca chega a card nenhum.
+            #
+            # A ordenação precisa casar EXATAMENTE com a de
+            # `_anos_sugeridos_por_pais`, senão baixamos a evidência de um modelo
+            # e o card escolhe outro — que ficaria sem imagem nenhuma. Critério:
+            # sequência do modelo primeiro (sempre presente, monotônica por
+            # país), ano só como desempate. Ver `_RE_MODELO_SEQ` para o caso da
+            # Bulgária, que motivou isto.
             if EDISON_CAPTURAR_EVIDENCIA or EDISON_BAIXAR_IMAGENS:
-                ordenados = sorted(
-                    alvos_detalhe,
-                    key=lambda d: (
-                        d.get("ano_inicio") is not None,
-                        d.get("ano_inicio") or 0,
-                    ),
-                    reverse=True,
-                )
+                ordenados = sorted(alvos_detalhe, key=_chave_recencia, reverse=True)
                 com_evidencia = (
                     ordenados[:EDISON_MODELOS_COM_EVIDENCIA]
                     if EDISON_MODELOS_COM_EVIDENCIA > 0
@@ -789,8 +1114,9 @@ def _scrape_edison(alpha3: str, page=None) -> Optional[List[Dict[str, Any]]]:
                 )
                 _log.info(
                     "[EDISON] %s — passada 2/2: baixando evidência de %d "
-                    "modelo(s) (ano %s)...",
+                    "modelo(s) — seq %s, ano %s...",
                     alpha3, len(com_evidencia),
+                    [d.get("modelo_seq") for d in com_evidencia],
                     [d.get("ano_inicio") for d in com_evidencia],
                 )
                 for doc in com_evidencia:
@@ -1013,10 +1339,7 @@ def enriquecer_paises_edisontd(
                 resultado = dict(resultado)
                 resultado["documentos"] = [
                     d for d in resultado.get("documentos", [])
-                    if any(
-                        t in (d.get("tipo_desc") or "").lower()
-                        for t in _TERMOS_PASSAPORTE
-                    )
+                    if _e_passaporte_desc(d.get("tipo_desc"))
                 ]
                 resultado["total"] = len(resultado["documentos"])
 
